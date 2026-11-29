@@ -61,10 +61,15 @@ export const VirtualFolderBatchModal: React.FC<VirtualFolderBatchModalProps> = (
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+    <div
+      className="animate-fade-in fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-2xl border border-outline bg-surface p-5 shadow-2xl space-y-4"
+        className="animate-modal-pop w-full max-w-md rounded-2xl border border-outline bg-surface p-5 shadow-2xl space-y-4"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">

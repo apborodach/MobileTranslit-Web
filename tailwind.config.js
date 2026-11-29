@@ -29,6 +29,35 @@ export default {
         sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
         mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       },
+      keyframes: {
+        fadeIn: {
+          '0%': { opacity: '0' },
+          '100%': { opacity: '1' },
+        },
+        fadeUp: {
+          '0%': { opacity: '0', transform: 'translateY(8px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        },
+        modalPop: {
+          '0%': { opacity: '0', transform: 'scale(0.965) translateY(8px)' },
+          '100%': { opacity: '1', transform: 'scale(1) translateY(0)' },
+        },
+        slideInRight: {
+          '0%': { opacity: '0', transform: 'translateX(20px)' },
+          '100%': { opacity: '1', transform: 'translateX(0)' },
+        },
+        toastIn: {
+          '0%': { opacity: '0', transform: 'translateX(16px) scale(0.97)' },
+          '100%': { opacity: '1', transform: 'translateX(0) scale(1)' },
+        },
+      },
+      animation: {
+        'fade-in': 'fadeIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both',
+        'fade-up': 'fadeUp 220ms cubic-bezier(0.16, 1, 0.3, 1) both',
+        'modal-pop': 'modalPop 220ms cubic-bezier(0.16, 1, 0.3, 1) both',
+        'slide-in-right': 'slideInRight 220ms cubic-bezier(0.16, 1, 0.3, 1) both',
+        'toast-in': 'toastIn 240ms cubic-bezier(0.16, 1, 0.3, 1) both',
+      },
     },
   },
   plugins: [],

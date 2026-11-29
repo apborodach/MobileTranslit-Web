@@ -46,6 +46,7 @@ export const EditorSidebar: React.FC<EditorSidebarProps> = ({
     selectedFolderId,
     setSelectedFileName,
     setSelectedFolderId,
+    clearActiveLineRange,
     switchRepo,
     setFolderApprovedState,
     removeVirtualFolder,
@@ -165,8 +166,9 @@ export const EditorSidebar: React.FC<EditorSidebarProps> = ({
                     onClick={() => {
                       setSelectedFileName(file.fileName);
                       setSelectedFolderId(null);
+                      clearActiveLineRange();
                     }}
-                    className={`w-full rounded-lg border px-2.5 py-2 text-left transition ${
+                    className={`w-full rounded-lg border px-2.5 py-2 text-left transition-all duration-200 ${
                       isActive
                         ? 'border-skyaccent/70 bg-skycontainer/40 text-sky-100'
                         : file.approved
@@ -191,7 +193,7 @@ export const EditorSidebar: React.FC<EditorSidebarProps> = ({
                     </div>
                     <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-surfacelow">
                       <div
-                        className={`h-full rounded-full ${
+                        className={`h-full rounded-full transition-all duration-500 ease-out ${
                           file.approved ? 'bg-emeraldaccent' : 'bg-skyaccent'
                         }`}
                         style={{ width: `${file.progressPercent}%` }}
@@ -227,8 +229,11 @@ export const EditorSidebar: React.FC<EditorSidebarProps> = ({
             {/* All Strings item */}
             <button
               type="button"
-              onClick={() => setSelectedFolderId(null)}
-              className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
+              onClick={() => {
+                setSelectedFolderId(null);
+                clearActiveLineRange();
+              }}
+              className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-2 text-xs font-semibold transition-all duration-200 ${
                 selectedFolderId === null
                   ? 'border-skyaccent/70 bg-skycontainer/40 text-sky-100'
                   : 'border-transparent bg-surface/60 text-slate-300 hover:bg-surface'
@@ -248,7 +253,7 @@ export const EditorSidebar: React.FC<EditorSidebarProps> = ({
               return (
                 <div
                   key={folder.id}
-                  className={`group rounded-lg border transition ${
+                  className={`group rounded-lg border transition-all duration-200 ${
                     isSelected
                       ? 'border-skyaccent/70 bg-skycontainer/40'
                       : folder.approved
@@ -259,7 +264,10 @@ export const EditorSidebar: React.FC<EditorSidebarProps> = ({
                   <div className="flex items-center justify-between gap-1 px-2.5 py-2">
                     <button
                       type="button"
-                      onClick={() => setSelectedFolderId(folder.id)}
+                      onClick={() => {
+                        setSelectedFolderId(folder.id);
+                        clearActiveLineRange();
+                      }}
                       className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     >
                       {folder.isVirtual ? (

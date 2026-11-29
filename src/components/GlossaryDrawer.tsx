@@ -70,7 +70,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
   };
 
   return (
-    <aside className="flex h-full w-80 shrink-0 flex-col border-l border-outline bg-surfacelow xl:w-96">
+    <aside className="animate-slide-in-right flex h-full w-80 shrink-0 flex-col border-l border-outline bg-surfacelow xl:w-96">
       <div className="flex items-center justify-between border-b border-outline px-4 py-3">
         <div className="flex items-center gap-2">
           <BookOpen className="h-4 w-4 text-skyaccent" />
@@ -83,7 +83,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
             <button
               type="button"
               onClick={startCreate}
-              className="inline-flex items-center gap-1 rounded-lg bg-skyaccent px-2.5 py-1 text-xs font-bold text-slate-950 hover:bg-sky-300"
+              className="inline-flex items-center gap-1 rounded-lg bg-skyaccent px-2.5 py-1 text-xs font-bold text-slate-950 transition-all duration-200 hover:bg-sky-300 active:scale-[0.97]"
             >
               <Plus className="h-3.5 w-3.5" />
               Термин
@@ -92,7 +92,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-surface hover:text-slate-100"
+            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-surface hover:text-slate-100"
             aria-label="Скрыть глоссарий"
           >
             <X className="h-4 w-4" />
@@ -116,7 +116,7 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
 
       {/* Add / Edit Form */}
       {showForm && canEdit && (
-        <form onSubmit={handleSubmit} className="space-y-2.5 border-b border-outline bg-surface p-3.5">
+        <form onSubmit={handleSubmit} className="animate-fade-up space-y-2.5 border-b border-outline bg-surface p-3.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-skyaccent">
               {editingId ? 'Редактирование термина' : 'Новый термин глоссария'}

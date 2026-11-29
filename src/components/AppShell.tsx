@@ -29,12 +29,14 @@ export const AppShell: React.FC<AppShellProps> = ({
     activeRepo,
     currentRole,
     stage1,
+    myPendingEdits,
+    myQueuedDeletedFiles,
     isSyncingGitHub,
     refreshFromGitHub,
   } = useWorkspace();
   const { unreadTaskAlerts, notificationPermission, requestBrowserNotifications } = useToast();
 
-  const pendingTotal = stage1.pendingEdits.length + stage1.queuedDeletedFiles.length;
+  const pendingTotal = myPendingEdits.length + myQueuedDeletedFiles.length;
   const myActiveTasksCount = currentUser
     ? stage1.taskProgressList.filter(
         (tp) => tp.task.assigneeId === currentUser.id && !tp.isCompleted
@@ -122,7 +124,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             disabled={isSyncingGitHub}
             onClick={() => void refreshFromGitHub()}
             title="Обновить файлы локализации из GitHub"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-outline bg-surface px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-skyaccent/60 hover:text-skyaccent disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-outline bg-surface px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-all duration-200 hover:border-skyaccent/60 hover:text-skyaccent active:scale-[0.97] disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isSyncingGitHub ? 'animate-spin text-skyaccent' : ''}`} />
             <span className="hidden md:inline">Обновить</span>
@@ -132,7 +134,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             type="button"
             onClick={onOpenFileManager}
             title="Загрузить файлы, обновить ключи и настроить категории"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-outline bg-surface px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-skyaccent/60 hover:text-skyaccent"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-outline bg-surface px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-all duration-200 hover:border-skyaccent/60 hover:text-skyaccent active:scale-[0.97]"
           >
             <FileUp className="h-3.5 w-3.5" />
             <span className="hidden md:inline">Файлы</span>
@@ -141,14 +143,14 @@ export const AppShell: React.FC<AppShellProps> = ({
           <button
             type="button"
             onClick={onOpenGitSync}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all duration-200 active:scale-[0.97] ${
               pendingTotal > 0
-                ? 'bg-skyaccent text-slate-950 hover:bg-sky-300'
+                ? 'bg-skyaccent text-slate-950 shadow-sm shadow-skyaccent/25 hover:bg-sky-300'
                 : 'border border-outline bg-surface text-slate-200 hover:border-skyaccent/60'
             }`}
           >
             <GitCommit className="h-3.5 w-3.5" />
-            <span>GitHub Sync</span>
+            <span>Коммит</span>
             {pendingTotal > 0 && (
               <span className="rounded-full bg-slate-950/20 px-1.5 font-mono-code text-[11px]">
                 {pendingTotal}

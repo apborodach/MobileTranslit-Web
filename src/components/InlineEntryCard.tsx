@@ -17,6 +17,7 @@ import { HighlightedOriginalText } from './HighlightedOriginalText';
 interface InlineEntryCardProps {
   entry: MergedLocalizationEntry;
   glossaryTerms: GlossaryTermDoc[];
+  currentUserId: string;
   canReview: boolean;
   isSelected: boolean;
   isActive: boolean;
@@ -35,6 +36,7 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
   ({
     entry,
     glossaryTerms,
+    currentUserId,
     canReview,
     isSelected,
     isActive,
@@ -131,9 +133,13 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
             ? 'border-skyaccent/70 bg-surface'
             : 'border-outline/80 bg-surface/90 hover:border-slate-600';
 
+    const isMyPendingDraft =
+      entry.isPendingDraft && (!entry.lastEditorUserId || entry.lastEditorUserId === currentUserId);
+    const isTeammateDraft = entry.isPendingDraft && !isMyPendingDraft;
+
     return (
       <div
-        className={`rounded-xl border p-3.5 transition-colors ${borderStyle} ${
+        className={`rounded-xl border p-3.5 transition-all duration-200 ${borderStyle} ${
           isSelected ? 'ring-2 ring-skyaccent/60' : ''
         }`}
       >
@@ -151,6 +157,14 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
               title="Выделить (Shift+Клик для диапазона)"
               className="h-4 w-4 cursor-pointer rounded border-outline bg-surfacelow text-skyaccent focus:ring-skyaccent"
             />
+            {entry.lineNumber > 0 && (
+              <span
+                className="shrink-0 rounded bg-surfacelow px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-slate-400"
+                title={`Строка #${entry.lineNumber}`}
+              >
+                #{entry.lineNumber}
+              </span>
+            )}
             <span
               className="truncate font-mono-code text-xs font-semibold text-sky-300"
               title={entry.key}
@@ -192,9 +206,17 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
                 На редактуру
               </span>
             )}
-            {entry.isPendingDraft && (
+            {isMyPendingDraft && (
               <span className="inline-flex items-center gap-1 rounded-full bg-skycontainer px-2 py-0.5 text-[10.5px] font-semibold text-skytext">
-                Черновик
+                Мой черновик
+              </span>
+            )}
+            {isTeammateDraft && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full border border-violet-500/40 bg-violet-950/60 px-2 py-0.5 text-[10.5px] font-semibold text-violet-200"
+                title="Неопубликованный черновик другого участника"
+              >
+                Черновик @{entry.lastEditorNickname || 'команды'}
               </span>
             )}
             {liveMissingTags.length > 0 && (
@@ -355,19 +377,19 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
               </div>
 
               <div className="flex items-center gap-1.5">
-                {entry.isPendingDraft && onRevertPending && (
+                {isMyPendingDraft && onRevertPending && (
                   <button
                     type="button"
                     onClick={() => void onRevertPending(entry)}
-                    title="Отменить локальный черновик и вернуть значение из GitHub"
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-slate-400 hover:bg-coralcontainer/40 hover:text-coraltext"
+                    title="Отменить свой локальный черновик и вернуть значение из GitHub"
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-slate-400 transition-colors hover:bg-coralcontainer/40 hover:text-coraltext active:scale-[0.97]"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     Откатить
                   </button>
                 )}
                 {justSaved && !isDirty && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emeraldaccent">
+                  <span className="animate-fade-in inline-flex items-center gap-1 text-[11px] font-medium text-emeraldaccent">
                     <Check className="h-3.5 w-3.5" />
                     Сохранено
                   </span>
@@ -376,7 +398,7 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
                   type="button"
                   disabled={saving || !isDirty}
                   onClick={() => void triggerSave(false)}
-                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-all duration-200 active:scale-[0.97] ${
                     isDirty
                       ? 'bg-skyaccent text-slate-950 hover:bg-sky-300'
                       : 'bg-surfacevar/60 text-slate-500'
@@ -390,7 +412,7 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
 
             {/* Inline Needs-Edit Comment Input */}
             {editingNeedsEdit && (
-              <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amberaccent/40 bg-surfacelow p-2">
+              <div className="animate-fade-up mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amberaccent/40 bg-surfacelow p-2">
                 <input
                   type="text"
                   value={needsEditComment}
@@ -404,7 +426,7 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
                     await onSetNeedsEdit(entry, true, needsEditComment);
                     setEditingNeedsEdit(false);
                   }}
-                  className="rounded-md bg-amberaccent px-2.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-300"
+                  className="rounded-md bg-amberaccent px-2.5 py-1.5 text-xs font-bold text-slate-950 transition-colors hover:bg-amber-300"
                 >
                   Пометить
                 </button>
@@ -415,7 +437,7 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
                       await onSetNeedsEdit(entry, false, '');
                       setEditingNeedsEdit(false);
                     }}
-                    className="rounded-md bg-surfacevar px-2.5 py-1.5 text-xs text-slate-200 hover:bg-slate-600"
+                    className="rounded-md bg-surfacevar px-2.5 py-1.5 text-xs text-slate-200 transition-colors hover:bg-slate-600"
                   >
                     Снять
                   </button>
@@ -425,7 +447,7 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
 
             {/* Inline Context Note Input */}
             {editingContext && (
-              <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-skyaccent/40 bg-surfacelow p-2">
+              <div className="animate-fade-up mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-skyaccent/40 bg-surfacelow p-2">
                 <input
                   type="text"
                   value={contextDraft}
@@ -439,14 +461,14 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
                     await onSetContextNote(entry, contextDraft);
                     setEditingContext(false);
                   }}
-                  className="rounded-md bg-skyaccent px-2.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-300"
+                  className="rounded-md bg-skyaccent px-2.5 py-1.5 text-xs font-bold text-slate-950 transition-colors hover:bg-sky-300"
                 >
                   Сохранить
                 </button>
                 <button
                   type="button"
                   onClick={() => setEditingContext(false)}
-                  className="rounded-md bg-surfacevar px-2.5 py-1.5 text-xs text-slate-300"
+                  className="rounded-md bg-surfacevar px-2.5 py-1.5 text-xs text-slate-300 transition-colors hover:bg-slate-600"
                 >
                   Отмена
                 </button>

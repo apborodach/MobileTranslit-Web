@@ -92,7 +92,7 @@ export const ProfilePage: React.FC = () => {
   };
 
   return (
-    <div className="h-full flex-1 overflow-y-auto bg-slatebg px-6 py-6">
+    <div className="animate-fade-in h-full flex-1 overflow-y-auto bg-slatebg px-6 py-6">
       <div className="mx-auto max-w-5xl space-y-6">
         {error && (
           <div className="flex items-center gap-2 rounded-xl border border-coralaccent/50 bg-coralcontainer/40 px-4 py-3 text-xs text-coraltext">
@@ -354,7 +354,7 @@ export const ProfilePage: React.FC = () => {
                     setNewToken('');
                   });
                 }}
-                className="rounded-xl border border-skyaccent/40 bg-surfacelow p-3.5 space-y-2.5"
+                className="animate-fade-up rounded-xl border border-skyaccent/40 bg-surfacelow p-3.5 space-y-2.5"
               >
                 <p className="text-xs font-bold text-skyaccent">Подключить новый репозиторий (ADMIN)</p>
                 <input

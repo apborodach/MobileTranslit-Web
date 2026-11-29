@@ -360,6 +360,7 @@ export interface LangFileDoc {
   encoding: string;
   gitSha: string;
   deleted: boolean;
+  deletedById: string;
   deletedByName: string;
   backupContent: string;
   totalKeys: number;
@@ -441,9 +442,28 @@ export interface TaskDoc {
   comment: string;
   totalLines: number;
   completedLines: number;
+  lineStart: number; // 1-based inclusive, 0 = from beginning
+  lineEnd: number; // 1-based inclusive, 0 = to end
   status: TaskStatus;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export function hasTaskLineRange(task: Pick<TaskDoc, 'lineStart' | 'lineEnd'>): boolean {
+  return task.lineStart > 0 || task.lineEnd > 0;
+}
+
+export function formatTaskLineRange(lineStart: number, lineEnd: number): string {
+  if (lineStart > 0 && lineEnd > 0) return `Строки ${lineStart}–${lineEnd}`;
+  if (lineStart > 0) return `Со строки ${lineStart}`;
+  if (lineEnd > 0) return `По строку ${lineEnd}`;
+  return '';
+}
+
+export interface ActiveLineRangeFilter {
+  startLine: number;
+  endLine: number;
+  label: string;
 }
 
 export interface GlossaryTermDoc {
@@ -530,8 +550,10 @@ export interface MergedLocalizationEntry {
   originalTagRanges: TextRange[];
   searchBlob: string;
   isPendingDraft: boolean;
+  lastEditorUserId: string;
   lastEditorNickname: string;
   lastEditorColorHex: string;
+  lineNumber: number;
   approved: boolean;
   technical: boolean;
   needsEdit: boolean;

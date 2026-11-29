@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { isFirebaseConfigured } from '../firebaseConfig';
 import {
+  type ActiveLineRangeFilter,
   type CategoryRule,
   type ChangeSummaryItem,
   type CommitLogDoc,
@@ -29,7 +30,9 @@ import {
   type UserRole,
   type VirtualFolderDoc,
   type VirtualFolderEntryRef,
+  formatTaskLineRange,
   getUserRoleForRepo,
+  hasTaskLineRange,
 } from '../types/models';
 import * as authRepo from '../services/authAndRepoService';
 import * as teamRepo from '../services/firestoreTeamService';
@@ -65,10 +68,17 @@ interface WorkspaceContextValue {
   gitHubError: string | null;
   lastSyncedAt: number | null;
   stage1: Stage1ComputedData;
+  myPendingEdits: StringEditDoc[];
+  teamPendingEdits: StringEditDoc[];
+  myQueuedDeletedFiles: LangFileDoc[];
+  teamQueuedDeletedFiles: LangFileDoc[];
   selectedFileName: string;
   setSelectedFileName: (name: string) => void;
   selectedFolderId: string | null; // null = all strings of active file
   setSelectedFolderId: (id: string | null) => void;
+  activeLineRange: ActiveLineRangeFilter | null;
+  setActiveLineRange: (range: ActiveLineRangeFilter | null) => void;
+  clearActiveLineRange: () => void;
   prefillCommitMessage: string;
   setPrefillCommitMessage: (msg: string) => void;
   // Auth & Repo
@@ -165,6 +175,8 @@ interface WorkspaceContextValue {
     comment: string;
     totalLines: number;
     completedLines: number;
+    lineStart?: number;
+    lineEnd?: number;
   }) => Promise<void>;
   removeTask: (taskId: string) => Promise<void>;
   // Glossary
@@ -211,7 +223,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // Editor selection state
   const [selectedFileName, setSelectedFileName] = useState('');
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
+  const [activeLineRange, setActiveLineRange] = useState<ActiveLineRangeFilter | null>(null);
   const [prefillCommitMessage, setPrefillCommitMessage] = useState('');
+  const clearActiveLineRange = useCallback(() => setActiveLineRange(null), []);
 
   // Track seen task IDs to fire real-time notifications only for genuinely NEW tasks
   const seenTaskIdsRef = useRef<Set<string>>(new Set());
@@ -272,6 +286,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setGhCommits([]);
     setSelectedFileName('');
     setSelectedFolderId(null);
+    setActiveLineRange(null);
     setGitHubError(null);
 
     if (!firebaseReady || !activeRepoId) {
@@ -323,7 +338,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!seenTaskIdsRef.current.has(task.id)) {
         seenTaskIdsRef.current.add(task.id);
         const actionText = TASK_TYPE_NOTIFICATION_ACTION[task.taskType] || 'в работу';
-        const title = `Новая задача ${actionText}: ${task.targetLabel}`;
+        const rangeSuffix = hasTaskLineRange(task)
+          ? ` (${formatTaskLineRange(task.lineStart, task.lineEnd).toLowerCase()})`
+          : '';
+        const title = `Новая задача ${actionText}: ${task.targetLabel}${rangeSuffix}`;
         const body = `От @${task.assignedByNickname}${task.comment ? ` — «${task.comment}»` : ''}`;
         incrementUnreadTaskAlerts();
         pushToast({
@@ -428,6 +446,40 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const currentRole = useMemo(
     () => getUserRoleForRepo(currentUser, activeRepoId),
     [currentUser, activeRepoId]
+  );
+
+  const isOwnedByCurrentUser = useCallback(
+    (ownerId: string, ownerNickname: string): boolean => {
+      if (!currentUser) return false;
+      const cleanId = ownerId.trim();
+      if (cleanId) return cleanId === currentUser.id;
+      return ownerNickname.trim().toLowerCase() === currentUser.nickname.trim().toLowerCase();
+    },
+    [currentUser]
+  );
+
+  const myPendingEdits = useMemo(
+    () => stage1.pendingEdits.filter((e) => isOwnedByCurrentUser(e.editorUserId, e.editorNickname)),
+    [stage1.pendingEdits, isOwnedByCurrentUser]
+  );
+
+  const teamPendingEdits = useMemo(
+    () => stage1.pendingEdits.filter((e) => !isOwnedByCurrentUser(e.editorUserId, e.editorNickname)),
+    [stage1.pendingEdits, isOwnedByCurrentUser]
+  );
+
+  const myQueuedDeletedFiles = useMemo(
+    () =>
+      stage1.queuedDeletedFiles.filter((f) => isOwnedByCurrentUser(f.deletedById, f.deletedByName)),
+    [stage1.queuedDeletedFiles, isOwnedByCurrentUser]
+  );
+
+  const teamQueuedDeletedFiles = useMemo(
+    () =>
+      stage1.queuedDeletedFiles.filter(
+        (f) => !isOwnedByCurrentUser(f.deletedById, f.deletedByName)
+      ),
+    [stage1.queuedDeletedFiles, isOwnedByCurrentUser]
   );
 
   // --- AUTH & REPO ACTIONS ---
@@ -561,17 +613,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         profile: currentUser,
       });
 
-      if (entry.needsEdit) {
-        await teamRepo.updateStringMetadata({
-          repoId: activeRepo.id,
-          fileName: entry.fileName,
-          entryKey: entry.key,
-          actor: currentUser,
-          needsEdit: false,
-          needsEditComment: '',
-          editedAfterNeedsEdit: true,
-        });
-      }
+      // Do NOT auto-clear needsEdit on save — flags are removed only manually or upon approval.
 
       // Technical strings do NOT increment personal translatedCount!
       if (!entry.technical && isNowFilled) {
@@ -595,6 +637,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         entryKey: entry.key,
         actor: currentUser,
         technical: next,
+        needsEdit: next ? false : undefined,
+        needsEditComment: next ? '' : undefined,
       });
       pushToast({
         title: next ? 'Помечено как техническая строка' : 'Снята пометка технической строки',
@@ -699,10 +743,22 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const target = ghService.targetFromRepo(activeRepo);
       if (!target) throw new Error('Репозиторий GitHub не настроен');
 
-      const pending = stage1.pendingEdits;
-      const deletedFiles = stage1.queuedDeletedFiles;
+      // Publish strictly the current user's own pending edits and queued file deletions
+      const pending = myPendingEdits;
+      const deletedFiles = myQueuedDeletedFiles;
       if (pending.length === 0 && deletedFiles.length === 0) {
-        throw new Error('Нет изменений для публикации');
+        throw new Error('У вас нет личных черновиков для публикации');
+      }
+
+      // Fetch fresh HEAD files from GitHub first so concurrent commits from teammates are preserved
+      let freshFilesMap = ghFilesMap;
+      try {
+        const freshList = await ghService.fetchAllLangFilesFromGitHub(target);
+        if (freshList.length > 0) {
+          freshFilesMap = new Map(freshList.map((f) => [f.fileName, f]));
+        }
+      } catch {
+        // Fallback to cached ghFilesMap if HEAD refresh fails
       }
 
       const editsByFile = new Map<string, StringEditDoc[]>();
@@ -714,25 +770,24 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       const mutations: ghService.GitHubFileMutation[] = [];
       const summaries: ChangeSummaryItem[] = [];
-      const authors: Array<{ nickname: string; color: string }> = [];
+      const authors: Array<{ nickname: string; color: string }> = [
+        { nickname: currentUser.nickname, color: currentUser.avatarColor },
+      ];
 
       for (const [fileName, fileEdits] of editsByFile.entries()) {
-        const baseFile = ghFilesMap.get(fileName);
+        const baseFile = freshFilesMap.get(fileName) ?? ghFilesMap.get(fileName);
         if (!baseFile) continue;
         const updatedEntries = new Map(baseFile.entries);
         for (const edit of fileEdits) {
+          const headValue = baseFile.entries.get(edit.entryKey) ?? edit.previousValue;
           updatedEntries.set(edit.entryKey, edit.translatedValue);
           summaries.push({
             fileName,
             entryKey: edit.entryKey,
             author: edit.editorNickname || currentUser.nickname,
-            oldValue: edit.previousValue,
+            oldValue: headValue,
             newValue: edit.translatedValue,
             action: 'edit',
-          });
-          authors.push({
-            nickname: edit.editorNickname || currentUser.nickname,
-            color: edit.editorColorHex || currentUser.avatarColor,
           });
         }
         const serialized = serializeLocalizationFile(baseFile, updatedEntries);
@@ -758,7 +813,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const res = await ghService.publishAtomicCommit({
         target,
         commitTitle: title,
-        contributorNicknames: [currentUser.nickname, ...authors.map((a) => a.nickname)],
+        contributorNicknames: [currentUser.nickname],
         mutations,
       });
 
@@ -777,7 +832,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         commitSha: res.commitSha,
         title,
         actionType: deletedFiles.length > 0 && pending.length === 0 ? 'delete_file' : 'commit',
-        authors: [{ nickname: currentUser.nickname, color: currentUser.avatarColor }, ...authors],
+        authors,
         changesCount: Math.max(1, pending.length + deletedFiles.length),
         summaries,
         createdById: currentUser.id,
@@ -792,15 +847,32 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
       await refreshFromGitHub();
     },
-    [activeRepo, currentUser, stage1.pendingEdits, stage1.queuedDeletedFiles, ghFilesMap, pushToast, refreshFromGitHub]
+    [
+      activeRepo,
+      currentUser,
+      myPendingEdits,
+      myQueuedDeletedFiles,
+      ghFilesMap,
+      pushToast,
+      refreshFromGitHub,
+    ]
   );
 
   const revertSinglePendingEdit = useCallback(
     async (editId: string) => {
+      const target = stage1.pendingEdits.find((e) => e.id === editId);
+      if (target && !isOwnedByCurrentUser(target.editorUserId, target.editorNickname)) {
+        pushToast({
+          title: 'Нельзя отменить чужой черновик',
+          description: `Эта правка принадлежит @${target.editorNickname}`,
+          variant: 'warning',
+        });
+        return;
+      }
       await teamRepo.revertPendingEdit(editId);
       pushToast({ title: 'Черновик отменён', variant: 'info' });
     },
-    [pushToast]
+    [stage1.pendingEdits, isOwnedByCurrentUser, pushToast]
   );
 
   const queueCommitRollback = useCallback(
@@ -1204,6 +1276,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       comment: string;
       totalLines: number;
       completedLines: number;
+      lineStart?: number;
+      lineEnd?: number;
     }) => {
       if (!activeRepo || !currentUser) return;
       await teamRepo.createTask({
@@ -1211,9 +1285,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         assignedBy: currentUser,
         ...params,
       });
+      const rangeText = formatTaskLineRange(params.lineStart || 0, params.lineEnd || 0);
       pushToast({
         title: `Задача назначена для @${params.assignee.nickname}`,
-        description: params.targetLabel,
+        description: rangeText ? `${params.targetLabel} • ${rangeText}` : params.targetLabel,
         variant: 'success',
       });
     },
@@ -1269,10 +1344,17 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     gitHubError,
     lastSyncedAt,
     stage1,
+    myPendingEdits,
+    teamPendingEdits,
+    myQueuedDeletedFiles,
+    teamQueuedDeletedFiles,
     selectedFileName,
     setSelectedFileName,
     selectedFolderId,
     setSelectedFolderId,
+    activeLineRange,
+    setActiveLineRange,
+    clearActiveLineRange,
     prefillCommitMessage,
     setPrefillCommitMessage,
     login,

@@ -12,6 +12,7 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  type MergedLocalizationEntry,
   ROLE_LABELS,
   TASK_TARGET_LABELS,
   TASK_TYPE_LABELS,
@@ -19,8 +20,11 @@ import {
   type TaskTargetType,
   type TaskType,
   canReviewAndAssign,
+  formatTaskLineRange,
   getUserRoleForRepo,
+  hasTaskLineRange,
 } from '../types/models';
+import { sliceEntriesByLineRange } from '../engines/workspaceComputation';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useToast } from '../context/ToastContext';
 
@@ -38,6 +42,7 @@ export const TeamPage: React.FC = () => {
     removeTask,
     setSelectedFileName,
     setSelectedFolderId,
+    setActiveLineRange,
   } = useWorkspace();
   const {
     notificationPermission,
@@ -53,6 +58,8 @@ export const TeamPage: React.FC = () => {
   const [targetType, setTargetType] = useState<TaskTargetType>('FOLDER');
   const [targetId, setTargetId] = useState('');
   const [taskType, setTaskType] = useState<TaskType>('TRANSLATE');
+  const [lineStartInput, setLineStartInput] = useState('');
+  const [lineEndInput, setLineEndInput] = useState('');
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -96,6 +103,52 @@ export const TeamPage: React.FC = () => {
     ? targetId
     : targetOptions[0]?.id || '';
 
+  // Entries belonging to the currently selected target so we can accurately validate & preview line range
+  const chosenTargetEntries = useMemo<MergedLocalizationEntry[]>(() => {
+    const chosen = targetOptions.find((o) => o.id === effectiveTargetId);
+    if (!chosen) return [];
+    if (targetType === 'FILE') {
+      return stage1.entriesByFile.get(chosen.id) ?? [];
+    }
+    if (targetType === 'VIRTUAL_FOLDER') {
+      const vf = virtualFolders.find((v) => v.id === chosen.id);
+      return (vf?.entries ?? [])
+        .map((ref) => stage1.entriesByCompositeId.get(`${ref.fileName}::${ref.entryKey}`))
+        .filter((e): e is MergedLocalizationEntry => Boolean(e));
+    }
+    const scopedFile = chosen.fileName || stage1.effectiveActiveFile;
+    return (stage1.entriesByFile.get(scopedFile) ?? []).filter((e) => e.categoryId === chosen.id);
+  }, [
+    targetOptions,
+    effectiveTargetId,
+    targetType,
+    stage1.entriesByFile,
+    stage1.entriesByCompositeId,
+    stage1.effectiveActiveFile,
+    virtualFolders,
+  ]);
+
+  const parsedLineStart = lineStartInput.trim() ? parseInt(lineStartInput.trim(), 10) || 0 : 0;
+  const parsedLineEnd = lineEndInput.trim() ? parseInt(lineEndInput.trim(), 10) || 0 : 0;
+  const chosenTotalCount =
+    chosenTargetEntries.length || targetOptions.find((o) => o.id === effectiveTargetId)?.total || 0;
+
+  const rangeValidationError = useMemo(() => {
+    if (parsedLineStart === 0 && parsedLineEnd === 0) return null;
+    if (parsedLineStart > 0 && parsedLineEnd > 0 && parsedLineStart > parsedLineEnd) {
+      return 'Начальная строка не может быть больше конечной';
+    }
+    if (chosenTotalCount > 0 && parsedLineStart > chosenTotalCount) {
+      return `Начальная строка больше общего числа строк (${chosenTotalCount})`;
+    }
+    return null;
+  }, [parsedLineStart, parsedLineEnd, chosenTotalCount]);
+
+  const slicedEntriesPreview = useMemo(() => {
+    if (rangeValidationError) return [];
+    return sliceEntriesByLineRange(chosenTargetEntries, parsedLineStart, parsedLineEnd);
+  }, [chosenTargetEntries, parsedLineStart, parsedLineEnd, rangeValidationError]);
+
   const visibleTasks = useMemo(() => {
     if (taskFilter === 'mine' && currentUser) {
       return stage1.taskProgressList.filter((tp) => tp.task.assigneeId === currentUser.id);
@@ -107,7 +160,26 @@ export const TeamPage: React.FC = () => {
     e.preventDefault();
     const assignee = members.find((m) => m.id === effectiveAssigneeId);
     const chosen = targetOptions.find((o) => o.id === effectiveTargetId);
-    if (!assignee || !chosen) return;
+    if (!assignee || !chosen || rangeValidationError) return;
+
+    const effectiveEntries =
+      parsedLineStart > 0 || parsedLineEnd > 0 ? slicedEntriesPreview : chosenTargetEntries;
+    const computedTotal =
+      effectiveEntries.length > 0
+        ? effectiveEntries.length
+        : parsedLineStart > 0 || parsedLineEnd > 0
+          ? 0
+          : chosen.total;
+    const computedCompleted =
+      effectiveEntries.length > 0
+        ? taskType === 'TRANSLATE'
+          ? effectiveEntries.filter((e) => e.isDone).length
+          : taskType === 'REVIEW'
+            ? effectiveEntries.filter((e) => e.approved).length
+            : effectiveEntries.filter((e) => !e.needsEdit && e.isDone).length
+        : parsedLineStart > 0 || parsedLineEnd > 0
+          ? 0
+          : chosen.completed;
 
     setBusy(true);
     try {
@@ -119,10 +191,14 @@ export const TeamPage: React.FC = () => {
         targetLabel: chosen.label,
         taskType,
         comment,
-        totalLines: chosen.total,
-        completedLines: chosen.completed,
+        totalLines: computedTotal,
+        completedLines: computedCompleted,
+        lineStart: parsedLineStart,
+        lineEnd: parsedLineEnd,
       });
       setComment('');
+      setLineStartInput('');
+      setLineEndInput('');
     } finally {
       setBusy(false);
     }
@@ -140,11 +216,20 @@ export const TeamPage: React.FC = () => {
       if (t.targetFileName) setSelectedFileName(t.targetFileName);
       setSelectedFolderId(t.targetId);
     }
+    if (hasTaskLineRange(t)) {
+      setActiveLineRange({
+        startLine: t.lineStart,
+        endLine: t.lineEnd,
+        label: formatTaskLineRange(t.lineStart, t.lineEnd),
+      });
+    } else {
+      setActiveLineRange(null);
+    }
     navigate('/');
   };
 
   return (
-    <div className="h-full flex-1 overflow-y-auto bg-slatebg px-6 py-6">
+    <div className="animate-fade-in h-full flex-1 overflow-y-auto bg-slatebg px-6 py-6">
       <div className="mx-auto max-w-6xl space-y-6">
         {/* Top Browser Notification Banner */}
         {notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
@@ -221,7 +306,11 @@ export const TeamPage: React.FC = () => {
                     <label className="mb-1 block text-xs text-slate-400">Тип цели</label>
                     <select
                       value={targetType}
-                      onChange={(e) => setTargetType(e.target.value as TaskTargetType)}
+                      onChange={(e) => {
+                        setTargetType(e.target.value as TaskTargetType);
+                        setLineStartInput('');
+                        setLineEndInput('');
+                      }}
                       className="w-full rounded-xl border border-outline bg-surfacelow px-3 py-2 text-xs text-slate-100 focus:border-skyaccent focus:outline-none"
                     >
                       <option value="FOLDER">Тематическая папка</option>
@@ -234,7 +323,11 @@ export const TeamPage: React.FC = () => {
                     <label className="mb-1 block text-xs text-slate-400">Цель задачи</label>
                     <select
                       value={effectiveTargetId}
-                      onChange={(e) => setTargetId(e.target.value)}
+                      onChange={(e) => {
+                        setTargetId(e.target.value);
+                        setLineStartInput('');
+                        setLineEndInput('');
+                      }}
                       className="w-full rounded-xl border border-outline bg-surfacelow px-3 py-2 text-xs text-slate-100 focus:border-skyaccent focus:outline-none"
                     >
                       {targetOptions.length === 0 ? (
@@ -250,6 +343,50 @@ export const TeamPage: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Optional Line Range Selector (works for FILE, FOLDER, VIRTUAL_FOLDER) */}
+                <div className="rounded-xl border border-outline/80 bg-surfacelow/70 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-300">
+                      Диапазон строк (необязательно)
+                    </span>
+                    <span
+                      className={`font-mono-code text-[11px] ${
+                        rangeValidationError ? 'text-coraltext' : 'text-sky-300'
+                      }`}
+                    >
+                      {rangeValidationError
+                        ? rangeValidationError
+                        : parsedLineStart > 0 || parsedLineEnd > 0
+                          ? `Выбрано: ${slicedEntriesPreview.length} из ${chosenTotalCount} строк (${formatTaskLineRange(parsedLineStart, parsedLineEnd)})`
+                          : `Весь объект: ${chosenTotalCount} строк`}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-400">С строки</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={lineStartInput}
+                        onChange={(e) => setLineStartInput(e.target.value.replace(/[^0-9]/g, ''))}
+                        placeholder="1"
+                        className="w-full rounded-lg border border-outline bg-surface px-3 py-1.5 font-mono-code text-xs text-slate-100 placeholder:text-slate-500 focus:border-skyaccent focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-400">По строку</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={lineEndInput}
+                        onChange={(e) => setLineEndInput(e.target.value.replace(/[^0-9]/g, ''))}
+                        placeholder={chosenTotalCount > 0 ? String(chosenTotalCount) : '100'}
+                        className="w-full rounded-lg border border-outline bg-surface px-3 py-1.5 font-mono-code text-xs text-slate-100 placeholder:text-slate-500 focus:border-skyaccent focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <input
                     type="text"
@@ -260,8 +397,15 @@ export const TeamPage: React.FC = () => {
                   />
                   <button
                     type="submit"
-                    disabled={busy || !effectiveAssigneeId || !effectiveTargetId}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-skyaccent px-4 py-2 text-xs font-bold text-slate-950 hover:bg-sky-300 disabled:opacity-40"
+                    disabled={
+                      busy ||
+                      !effectiveAssigneeId ||
+                      !effectiveTargetId ||
+                      Boolean(rangeValidationError) ||
+                      ((parsedLineStart > 0 || parsedLineEnd > 0) &&
+                        slicedEntriesPreview.length === 0)
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-skyaccent px-4 py-2 text-xs font-bold text-slate-950 transition-all duration-200 hover:bg-sky-300 active:scale-[0.97] disabled:opacity-40"
                   >
                     <Plus className="h-4 w-4" />
                     {busy ? 'Создание...' : 'Назначить'}
@@ -306,13 +450,16 @@ export const TeamPage: React.FC = () => {
                 <div className="space-y-3">
                   {visibleTasks.map((tp) => {
                     const { task } = tp;
+                    const rangeLabel = hasTaskLineRange(task)
+                      ? formatTaskLineRange(task.lineStart, task.lineEnd)
+                      : '';
                     return (
                       <div
                         key={task.id}
-                        className={`rounded-xl border p-4 transition ${
+                        className={`rounded-xl border p-4 transition-all duration-200 ${
                           tp.isCompleted
-                            ? 'border-emeraldaccent/40 bg-emeraldcontainer/15'
-                            : 'border-outline bg-surfacelow/80'
+                            ? 'border-emeraldaccent/40 bg-emeraldcontainer/15 hover:border-emeraldaccent/60'
+                            : 'border-outline bg-surfacelow/80 hover:border-slate-600'
                         }`}
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -324,6 +471,11 @@ export const TeamPage: React.FC = () => {
                               <span className="rounded bg-surface px-2 py-0.5 text-[10.5px] text-slate-400">
                                 {TASK_TARGET_LABELS[task.targetType]}
                               </span>
+                              {rangeLabel && (
+                                <span className="rounded border border-skyaccent/40 bg-skycontainer/40 px-2 py-0.5 font-mono-code text-[10.5px] font-semibold text-sky-200">
+                                  {rangeLabel}
+                                </span>
+                              )}
                               {tp.isCompleted && (
                                 <span className="inline-flex items-center gap-1 rounded bg-emeraldcontainer px-2 py-0.5 text-[10.5px] font-semibold text-emeraldtext">
                                   <CheckCircle2 className="h-3 w-3" />
@@ -350,7 +502,7 @@ export const TeamPage: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => jumpToTaskTarget(tp)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-skyaccent px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-300"
+                              className="inline-flex items-center gap-1 rounded-lg bg-skyaccent px-3 py-1.5 text-xs font-bold text-slate-950 transition-all duration-200 hover:bg-sky-300 active:scale-[0.97]"
                             >
                               Открыть
                               <ArrowRight className="h-3.5 w-3.5" />
@@ -360,7 +512,7 @@ export const TeamPage: React.FC = () => {
                                 type="button"
                                 onClick={() => void removeTask(task.id)}
                                 title="Удалить задачу"
-                                className="rounded-lg p-1.5 text-slate-400 hover:bg-coralcontainer/50 hover:text-coraltext"
+                                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-coralcontainer/50 hover:text-coraltext"
                               >
                                 <Trash2 className="h-4 w-4" />
                               </button>
@@ -384,7 +536,7 @@ export const TeamPage: React.FC = () => {
                           </div>
                           <div className="h-2 w-full overflow-hidden rounded-full bg-surface">
                             <div
-                              className={`h-full rounded-full transition-all ${
+                              className={`h-full rounded-full transition-all duration-500 ease-out ${
                                 tp.isCompleted ? 'bg-emeraldaccent' : 'bg-skyaccent'
                               }`}
                               style={{ width: `${tp.progressPercent}%` }}

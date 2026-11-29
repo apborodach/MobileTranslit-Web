@@ -62,6 +62,7 @@ export function observeLangFiles(
             encoding: String(data.encoding || 'UTF-8'),
             gitSha: String(data.gitSha || ''),
             deleted: Boolean(data.deleted),
+            deletedById: String(data.deletedById || ''),
             deletedByName: String(data.deletedByName || ''),
             backupContent: String(data.backupContent || ''),
             totalKeys: Number(data.totalKeys || 0),
@@ -242,6 +243,8 @@ export function observeTasks(
             comment: String(data.comment || ''),
             totalLines: Number(data.totalLines || 0),
             completedLines: Number(data.completedLines || 0),
+            lineStart: Number(data.lineStart || 0),
+            lineEnd: Number(data.lineEnd || 0),
             status,
             createdAt: data.createdAt ?? null,
             updatedAt: data.updatedAt ?? null,
@@ -415,6 +418,7 @@ export async function upsertLangFileMetadata(params: {
       encoding: params.encoding.slice(0, 32),
       gitSha: params.gitSha.slice(0, 64),
       deleted: false,
+      deletedById: '',
       deletedByName: '',
       backupContent: '',
       totalKeys: Math.max(0, Math.min(100000, params.totalKeys)),
@@ -519,6 +523,7 @@ export async function queueFileDeletion(params: {
       encoding: params.encoding.slice(0, 32),
       gitSha: params.gitSha.slice(0, 64),
       deleted: true,
+      deletedById: params.admin.id,
       deletedByName: (params.admin.nickname || 'admin').slice(0, 64),
       backupContent: safeBackup,
       totalKeys: Math.max(0, Math.min(100000, params.totalKeys)),
@@ -534,6 +539,7 @@ export async function queueFileDeletion(params: {
   } else {
     await updateDoc(docRef, {
       deleted: true,
+      deletedById: params.admin.id,
       deletedByName: (params.admin.nickname || 'admin').slice(0, 64),
       backupContent: safeBackup,
       updatedAt: serverTimestamp(),
@@ -545,6 +551,7 @@ export async function restoreDeletedFile(repoId: string, fileName: string): Prom
   const docId = await fileDocId(repoId, fileName);
   await updateDoc(doc(getDb(), 'langFiles', docId), {
     deleted: false,
+    deletedById: '',
     deletedByName: '',
     updatedAt: serverTimestamp(),
   });
@@ -625,23 +632,7 @@ export async function saveBatchStringEdits(
         },
         { merge: true }
       );
-      if (entry.needsEdit) {
-        batch.set(
-          doc(db, 'stringMetadata', docId),
-          {
-            repoId,
-            fileName: entry.fileName.slice(0, 128),
-            entryKey: entry.key.slice(0, 256),
-            needsEdit: false,
-            needsEditComment: '',
-            editedAfterNeedsEdit: true,
-            updatedById: profile.id,
-            updatedByNickname: safeNick,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      }
+      // Do NOT auto-clear needsEdit on bulk edits — flags are only removed manually or on approval.
     }
     await batch.commit();
   }
@@ -882,10 +873,14 @@ export async function createTask(params: {
   comment: string;
   totalLines: number;
   completedLines: number;
+  lineStart?: number;
+  lineEnd?: number;
 }): Promise<string> {
   const docRef = doc(collection(getDb(), 'tasks'));
   const safeTotal = Math.max(0, params.totalLines);
   const safeCompleted = Math.max(0, Math.min(safeTotal, params.completedLines));
+  const safeLineStart = Math.max(0, Math.floor(params.lineStart || 0));
+  const safeLineEnd = Math.max(0, Math.floor(params.lineEnd || 0));
   const initialStatus = safeTotal > 0 && safeCompleted >= safeTotal ? 'COMPLETED' : 'ACTIVE';
 
   await setDoc(docRef, {
@@ -902,6 +897,8 @@ export async function createTask(params: {
     comment: params.comment.trim().slice(0, 300),
     totalLines: safeTotal,
     completedLines: safeCompleted,
+    lineStart: safeLineStart,
+    lineEnd: safeLineEnd,
     status: initialStatus,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),

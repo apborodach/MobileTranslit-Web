@@ -186,7 +186,8 @@ export function computeWorkspaceStage1(params: {
     const autoPrefixes = computeAutoClusterPrefixes(keysToDisplay, rules);
     const list: MergedLocalizationEntry[] = [];
 
-    for (const key of keysToDisplay) {
+    for (let idx = 0; idx < keysToDisplay.length; idx++) {
+      const key = keysToDisplay[idx];
       const gitVal = parsedFile.entries.get(key) ?? '';
       const compositeId = `${fileName}::${key}`;
       const pending = filePendingByKey.get(key);
@@ -248,8 +249,10 @@ export function computeWorkspaceStage1(params: {
         originalTagRanges: tagRanges,
         searchBlob,
         isPendingDraft: Boolean(pending),
+        lastEditorUserId: pending?.editorUserId || latest?.editorUserId || '',
         lastEditorNickname: pending?.editorNickname || latest?.editorNickname || '',
         lastEditorColorHex: pending?.editorColorHex || latest?.editorColorHex || '#38BDF8',
+        lineNumber: idx + 1,
         approved,
         technical: isTechnical,
         needsEdit,
@@ -450,6 +453,10 @@ export function computeWorkspaceStage1(params: {
       );
     }
 
+    if (task.lineStart > 0 || task.lineEnd > 0) {
+      targetEntries = sliceEntriesByLineRange(targetEntries, task.lineStart, task.lineEnd);
+    }
+
     const total = targetEntries.length > 0 ? targetEntries.length : Number(task.totalLines || 0);
     let completed = Number(task.completedLines || 0);
     if (targetEntries.length > 0) {
@@ -458,9 +465,7 @@ export function computeWorkspaceStage1(params: {
       } else if (task.taskType === 'REVIEW') {
         completed = targetEntries.filter((e) => e.approved).length;
       } else {
-        completed = targetEntries.filter(
-          (e) => e.editedAfterNeedsEdit || (!e.needsEdit && e.isDone)
-        ).length;
+        completed = targetEntries.filter((e) => !e.needsEdit && e.isDone).length;
       }
     }
     const clampedCompleted = Math.max(0, Math.min(total, completed));
@@ -496,6 +501,30 @@ export function computeWorkspaceStage1(params: {
     taskProgressList,
     commitTimeline,
   };
+}
+
+export function sliceEntriesByLineRange(
+  entries: MergedLocalizationEntry[],
+  startLine: number,
+  endLine: number
+): MergedLocalizationEntry[] {
+  if (entries.length === 0) return entries;
+  if (startLine <= 0 && endLine <= 0) return entries;
+  const fromIdx = startLine > 0 ? Math.max(0, startLine - 1) : 0;
+  const toIdxExclusive = endLine > 0 ? Math.min(entries.length, endLine) : entries.length;
+  if (fromIdx >= toIdxExclusive || fromIdx >= entries.length) return [];
+  return entries.slice(fromIdx, toIdxExclusive);
+}
+
+export function indexAndSliceByLineRange(
+  entries: MergedLocalizationEntry[],
+  startLine: number,
+  endLine: number
+): MergedLocalizationEntry[] {
+  const numbered = entries.map((e, idx) =>
+    e.lineNumber === idx + 1 ? e : { ...e, lineNumber: idx + 1 }
+  );
+  return sliceEntriesByLineRange(numbered, startLine, endLine);
 }
 
 export function filterAndSortEntries(
