@@ -34,6 +34,16 @@ export type StringFilterMode =
   | 'APPROVED'
   | 'DONE';
 
+export type StringFilterTag =
+  | 'UNTRANSLATED'
+  | 'NEEDS_EDIT'
+  | 'TAG_ERRORS'
+  | 'TECHNICAL'
+  | 'APPROVED'
+  | 'MY_DRAFTS';
+
+export type MultiFilterMatchMode = 'OR' | 'AND';
+
 export const STRING_FILTER_LABELS: Record<StringFilterMode, string> = {
   ALL: 'Все',
   UNTRANSLATED: 'Неперевед.',

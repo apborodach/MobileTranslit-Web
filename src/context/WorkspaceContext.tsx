@@ -31,6 +31,7 @@ import {
   type VirtualFolderDoc,
   type VirtualFolderEntryRef,
   formatTaskLineRange,
+  getEffectiveCategoryRules,
   getUserRoleForRepo,
   hasTaskLineRange,
 } from '../types/models';
@@ -39,8 +40,11 @@ import * as teamRepo from '../services/firestoreTeamService';
 import * as ghService from '../services/githubService';
 import {
   type Stage1ComputedData,
+  type WorkspaceEntryCache,
   buildRollbackRequests,
+  computeStaticBaseWorkspace,
   computeWorkspaceStage1,
+  createWorkspaceEntryCache,
 } from '../engines/workspaceComputation';
 import type { BulkReplaceItem } from '../engines/bulkReplaceEngine';
 import {
@@ -131,6 +135,12 @@ interface WorkspaceContextValue {
   setEntryContextNote: (entry: MergedLocalizationEntry, note: string) => Promise<void>;
   applyBatchContextNote: (entries: VirtualFolderEntryRef[], note: string) => Promise<void>;
   applyBatchApproved: (entries: VirtualFolderEntryRef[], approved: boolean) => Promise<void>;
+  applyBatchTechnical: (entries: VirtualFolderEntryRef[], technical: boolean) => Promise<void>;
+  applyBatchNeedsEdit: (
+    entries: VirtualFolderEntryRef[],
+    needsEdit: boolean,
+    comment: string
+  ) => Promise<void>;
   applyBulkReplace: (items: BulkReplaceItem[]) => Promise<void>;
   // Folders & Virtual Folders
   setFolderApprovedState: (
@@ -237,6 +247,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const syncRequestIdRef = useRef<number>(0);
   const knownLangFileNamesRef = useRef<string[]>([]);
   const autoRetriedWithLangDocsRef = useRef<string>('');
+  const stage1EntryCacheRef = useRef<WorkspaceEntryCache>(createWorkspaceEntryCache());
 
   // 1. Observe current user profile
   useEffect(() => {
@@ -298,6 +309,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     initialTasksLoadedRef.current = false;
     syncRequestIdRef.current += 1;
     autoRetriedWithLangDocsRef.current = '';
+    stage1EntryCacheRef.current = createWorkspaceEntryCache();
     setGhFilesMap(new Map());
     setGhCommits([]);
     setSelectedFileName('');
@@ -480,7 +492,24 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     void refreshFromGitHub();
   }, [repoSyncSignature, isSyncingGitHub, ghFilesMap.size, gitHubError, langDocs.length, refreshFromGitHub]);
 
-  // 6. Compute Stage 1 Workspace
+  // 6. Compute Static Base Index (tag regexes + category clustering) ONCE per GitHub load/rule change
+  const effectiveCategoryRules = useMemo(
+    () => getEffectiveCategoryRules(activeRepo),
+    [activeRepo?.categoryRules]
+  );
+
+  const staticBase = useMemo(
+    () =>
+      computeStaticBaseWorkspace({
+        ghFilesMap,
+        langDocs,
+        referenceFileName: activeRepo?.referenceFileName ?? '',
+        rules: effectiveCategoryRules,
+      }),
+    [ghFilesMap, langDocs, activeRepo?.referenceFileName, effectiveCategoryRules]
+  );
+
+  // 7. Compute Stage 1 Workspace incrementally (reuses unchanged entry objects & file arrays in O(1))
   const stage1 = useMemo(
     () =>
       computeWorkspaceStage1({
@@ -494,6 +523,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ghFilesMap,
         ghCommits,
         selectedFileName,
+        staticBase,
+        entryCache: stage1EntryCacheRef.current,
       }),
     [
       activeRepo,
@@ -506,6 +537,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ghFilesMap,
       ghCommits,
       selectedFileName,
+      staticBase,
     ]
   );
 
@@ -703,12 +735,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // Do NOT auto-clear needsEdit on save — flags are removed only manually or upon approval.
 
       // Technical strings do NOT increment personal translatedCount!
+      // Fire stat counter in background so saving & advancing stays instant.
       if (!entry.technical && isNowFilled) {
-        if (wasEmpty) {
-          await authRepo.incrementUserStat(currentUser.id, 'translatedCount', 1);
-        } else {
-          await authRepo.incrementUserStat(currentUser.id, 'editedCount', 1);
-        }
+        void authRepo
+          .incrementUserStat(currentUser.id, wasEmpty ? 'translatedCount' : 'editedCount', 1)
+          .catch(() => {});
       }
     },
     [activeRepo, currentUser]
@@ -831,6 +862,41 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     },
     [activeRepo, currentUser, stage1.entriesByCompositeId, pushToast]
+  );
+
+  const applyBatchTechnical = useCallback(
+    async (entries: VirtualFolderEntryRef[], technical: boolean) => {
+      if (!activeRepo || !currentUser || entries.length === 0) return;
+      await teamRepo.setBatchStringsTechnical(activeRepo.id, entries, technical, currentUser);
+      pushToast({
+        title: technical
+          ? `Помечено техническими: ${entries.length}`
+          : `Снята метка «Тех.»: ${entries.length}`,
+        variant: 'info',
+      });
+    },
+    [activeRepo, currentUser, pushToast]
+  );
+
+  const applyBatchNeedsEdit = useCallback(
+    async (entries: VirtualFolderEntryRef[], needsEdit: boolean, comment: string) => {
+      if (!activeRepo || !currentUser || entries.length === 0) return;
+      await teamRepo.setBatchStringsNeedsEdit(
+        activeRepo.id,
+        entries,
+        needsEdit,
+        comment,
+        currentUser
+      );
+      pushToast({
+        title: needsEdit
+          ? `Отправлено на редактуру: ${entries.length}`
+          : `Снят флаг редактуры: ${entries.length}`,
+        description: needsEdit && comment.trim() ? comment.trim() : undefined,
+        variant: needsEdit ? 'warning' : 'success',
+      });
+    },
+    [activeRepo, currentUser, pushToast]
   );
 
   const applyBulkReplace = useCallback(
@@ -1540,6 +1606,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setEntryContextNote,
     applyBatchContextNote,
     applyBatchApproved,
+    applyBatchTechnical,
+    applyBatchNeedsEdit,
     applyBulkReplace,
     setFolderApprovedState,
     createNewVirtualFolder,

@@ -4,14 +4,11 @@ import {
   AlertCircle,
   AlertTriangle,
   BookOpen,
-  CheckCircle2,
   FileText,
   FileUp,
-  FolderPlus,
   FolderTree,
   History,
   List,
-  MessageSquarePlus,
   RefreshCw,
   Replace,
   Settings,
@@ -20,12 +17,13 @@ import {
 } from 'lucide-react';
 import {
   type MergedLocalizationEntry,
-  type StringFilterMode,
+  type MultiFilterMatchMode,
+  type StringFilterTag,
   type VirtualFolderEntryRef,
   canReviewAndAssign,
 } from '../types/models';
 import {
-  filterAndSortEntries,
+  filterEntriesByTags,
   indexAndSliceByLineRange,
 } from '../engines/workspaceComputation';
 import { useWorkspace } from '../context/WorkspaceContext';
@@ -34,6 +32,7 @@ import { FocusedEntryEditor } from '../components/FocusedEntryEditor';
 import {
   type ListSortMode,
   type SearchFieldScope,
+  type SelectedBatchSummary,
   StringsListPanel,
 } from '../components/StringsListPanel';
 import { NavigatorDrawer } from '../components/NavigatorDrawer';
@@ -140,6 +139,8 @@ export const EditorPage: React.FC<EditorPageProps> = ({
     setEntryContextNote,
     revertSinglePendingEdit,
     applyBatchApproved,
+    applyBatchTechnical,
+    applyBatchNeedsEdit,
   } = useWorkspace();
 
   const activeFileWarning = stage1.effectiveActiveFile
@@ -157,8 +158,8 @@ export const EditorPage: React.FC<EditorPageProps> = ({
   });
 
   const [navigatorOpen, setNavigatorOpen] = useState(false);
-  const [filterMode, setFilterMode] = useState<StringFilterMode>('ALL');
-  const [onlyMyDrafts, setOnlyMyDrafts] = useState(false);
+  const [activeFilterTags, setActiveFilterTags] = useState<Set<StringFilterTag>>(() => new Set());
+  const [filterMatchMode, setFilterMatchMode] = useState<MultiFilterMatchMode>('OR');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<SearchFieldScope>('all');
   const [sortMode, setSortMode] = useState<ListSortMode>('file_order');
@@ -250,40 +251,47 @@ export const EditorPage: React.FC<EditorPageProps> = ({
     [myPendingEdits]
   );
 
-  const { myDraftsCountInScope, needsEditCountInScope, tagErrorsCountInScope } = useMemo(() => {
+  const {
+    myDraftsCountInScope,
+    needsEditCountInScope,
+    tagErrorsCountInScope,
+    approvedCountInScope,
+  } = useMemo(() => {
     let myDrafts = 0;
     let needsEdit = 0;
     let tagErrors = 0;
-    for (const e of rangedBaseEntries) {
+    let approved = 0;
+    for (let i = 0; i < rangedBaseEntries.length; i++) {
+      const e = rangedBaseEntries[i];
       if (myPendingCompositeSet.has(e.compositeId)) myDrafts++;
       if (e.needsEdit) needsEdit++;
       if (!e.technical && e.missingTags.length > 0) tagErrors++;
+      if (e.approved) approved++;
     }
     return {
       myDraftsCountInScope: myDrafts,
       needsEditCountInScope: needsEdit,
       tagErrorsCountInScope: tagErrors,
+      approvedCountInScope: approved,
     };
   }, [rangedBaseEntries, myPendingCompositeSet]);
 
   const filteredEntries = useMemo(() => {
-    const statusFiltered = onlyMyDrafts
-      ? rangedBaseEntries.filter((e) => myPendingCompositeSet.has(e.compositeId))
-      : filterAndSortEntries(rangedBaseEntries, filterMode, '');
+    const statusFiltered = filterEntriesByTags(
+      rangedBaseEntries,
+      activeFilterTags,
+      filterMatchMode,
+      myPendingCompositeSet,
+      sortMode === 'priority'
+    );
 
-    const searched = searchQuery.trim()
-      ? statusFiltered.filter((e) => matchesRichSearch(e, searchQuery, searchScope))
-      : statusFiltered;
-
-    if (sortMode === 'file_order') {
-      return [...searched].sort((a, b) => a.lineNumber - b.lineNumber);
-    }
-    return searched;
+    if (!searchQuery.trim()) return statusFiltered;
+    return statusFiltered.filter((e) => matchesRichSearch(e, searchQuery, searchScope));
   }, [
     rangedBaseEntries,
-    onlyMyDrafts,
+    activeFilterTags,
+    filterMatchMode,
     myPendingCompositeSet,
-    filterMode,
     searchQuery,
     searchScope,
     sortMode,
@@ -327,6 +335,10 @@ export const EditorPage: React.FC<EditorPageProps> = ({
     focusInputRef.current = el;
   }, []);
 
+  const handleFocusCard = useCallback((entry: MergedLocalizationEntry) => {
+    setActiveCompositeId(entry.compositeId);
+  }, []);
+
   const handleSelectEntry = useCallback(
     (entry: MergedLocalizationEntry) => {
       setActiveCompositeId(entry.compositeId);
@@ -360,8 +372,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
       if (!inCurrent) {
         setSelectedFolderId(null);
         clearActiveLineRange();
-        setFilterMode('ALL');
-        setOnlyMyDrafts(false);
+        setActiveFilterTags(new Set());
         setSearchQuery('');
       }
       setActiveCompositeId(cid);
@@ -379,8 +390,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
     (entry: MergedLocalizationEntry) => {
       const inFiltered = filteredEntries.some((e) => e.compositeId === entry.compositeId);
       if (!inFiltered) {
-        setFilterMode('ALL');
-        setOnlyMyDrafts(false);
+        setActiveFilterTags(new Set());
         setSearchQuery('');
       }
       setActiveCompositeId(entry.compositeId);
@@ -504,14 +514,52 @@ export const EditorPage: React.FC<EditorPageProps> = ({
     [viewMode, activeCompositeId, visibleListEntries]
   );
 
-  const selectedEntryRefs = useMemo<VirtualFolderEntryRef[]>(() => {
+  const { selectedEntryRefs, selectedSummary } = useMemo<{
+    selectedEntryRefs: VirtualFolderEntryRef[];
+    selectedSummary: SelectedBatchSummary;
+  }>(() => {
     const refs: VirtualFolderEntryRef[] = [];
+    let techCount = 0;
+    let needsEditCount = 0;
+    let approvedCount = 0;
     for (const cid of selectedIds) {
       const entry = stage1.entriesByCompositeId.get(cid);
-      if (entry) refs.push({ fileName: entry.fileName, entryKey: entry.key });
+      if (!entry) continue;
+      refs.push({ fileName: entry.fileName, entryKey: entry.key });
+      if (entry.technical) techCount++;
+      if (entry.needsEdit) needsEditCount++;
+      if (entry.approved) approvedCount++;
     }
-    return refs;
+    return {
+      selectedEntryRefs: refs,
+      selectedSummary: {
+        count: refs.length,
+        allTechnical: refs.length > 0 && techCount === refs.length,
+        anyNeedsEdit: needsEditCount > 0,
+        allApproved: refs.length > 0 && approvedCount === refs.length,
+      },
+    };
   }, [selectedIds, stage1.entriesByCompositeId]);
+
+  const handleToggleFilterTag = useCallback((tag: StringFilterTag) => {
+    setActiveFilterTags((prev) => {
+      const next = new Set(prev);
+      if (next.has(tag)) next.delete(tag);
+      else next.add(tag);
+      return next;
+    });
+    setVisibleLimit(PAGE_STEP);
+  }, []);
+
+  const handleClearFilterTags = useCallback(() => {
+    setActiveFilterTags(new Set());
+    setVisibleLimit(PAGE_STEP);
+  }, []);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    setMultiSelectMode(false);
+  }, []);
 
   const selectAllFiltered = useCallback(() => {
     setSelectedIds(new Set(filteredEntries.map((e) => e.compositeId)));
@@ -699,60 +747,6 @@ export const EditorPage: React.FC<EditorPageProps> = ({
           </div>
         </div>
 
-        {/* Multi-Select Batch Action Bar (appears only when lines are selected) */}
-        {selectedIds.size > 0 && (
-          <div className="animate-fade-up flex flex-wrap items-center justify-between gap-2 border-b border-skyaccent/40 bg-skycontainer/45 px-4 py-2 text-xs">
-            <div className="flex items-center gap-2 font-semibold text-sky-100">
-              <span>Выбрано строк: {selectedIds.size}</span>
-              <span className="hidden text-[11px] font-normal text-sky-200/80 sm:inline">
-                (Shift+Клик для диапазона)
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setBatchModal({ open: true, mode: 'virtual_folder' })}
-                className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-violet-500"
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-                В подборку
-              </button>
-              <button
-                type="button"
-                onClick={() => setBatchModal({ open: true, mode: 'context_note' })}
-                className="inline-flex items-center gap-1 rounded-lg bg-skyaccent px-2.5 py-1 text-xs font-bold text-slate-950 hover:bg-sky-300"
-              >
-                <MessageSquarePlus className="h-3.5 w-3.5" />
-                Контекст
-              </button>
-              {canReview && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await applyBatchApproved(selectedEntryRefs, true);
-                    setSelectedIds(new Set());
-                  }}
-                  title="Утвердить выбранные строки (строки «На редактуру» будут пропущены)"
-                  className="inline-flex items-center gap-1 rounded-lg bg-emeraldaccent px-2.5 py-1 text-xs font-bold text-slate-950 hover:bg-emerald-300"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Утвердить
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedIds(new Set());
-                  setMultiSelectMode(false);
-                }}
-                className="rounded-lg bg-surface/80 px-2 py-1 text-slate-200 hover:bg-surface"
-              >
-                Снять
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* GitHub Error / Warning Banners */}
         {gitHubError && ghFilesMap.size > 0 && (
           <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-xl border border-coralaccent/50 bg-coralcontainer/30 px-4 py-2 text-xs text-coraltext">
@@ -916,7 +910,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
                     isSelected={selectedIds.has(entry.compositeId)}
                     isActive={activeCompositeId === entry.compositeId}
                     registerInputRef={registerListInputRef}
-                    onFocusCard={(e) => setActiveCompositeId(e.compositeId)}
+                    onFocusCard={handleFocusCard}
                     onToggleSelect={handleToggleSelect}
                     onSaveTranslation={handleSaveAndMaybeAdvance}
                     onToggleTechnical={toggleTechnical}
@@ -961,16 +955,17 @@ export const EditorPage: React.FC<EditorPageProps> = ({
         onToggleSortMode={() =>
           setSortMode((m) => (m === 'file_order' ? 'priority' : 'file_order'))
         }
-        filterMode={filterMode}
-        onChangeFilterMode={(mode) => {
-          setFilterMode(mode);
-          setVisibleLimit(PAGE_STEP);
-        }}
-        onlyMyDrafts={onlyMyDrafts}
-        onToggleOnlyMyDrafts={() => setOnlyMyDrafts((v) => !v)}
+        activeFilterTags={activeFilterTags}
+        filterMatchMode={filterMatchMode}
+        onToggleFilterTag={handleToggleFilterTag}
+        onClearFilterTags={handleClearFilterTags}
+        onToggleFilterMatchMode={() =>
+          setFilterMatchMode((m) => (m === 'OR' ? 'AND' : 'OR'))
+        }
         myDraftsCountInScope={myDraftsCountInScope}
         needsEditCountInScope={needsEditCountInScope}
         tagErrorsCountInScope={tagErrorsCountInScope}
+        approvedCountInScope={approvedCountInScope}
         multiSelectMode={multiSelectMode}
         onToggleMultiSelectMode={() => {
           setMultiSelectMode((prev) => {
@@ -979,10 +974,27 @@ export const EditorPage: React.FC<EditorPageProps> = ({
           });
         }}
         selectedIds={selectedIds}
+        selectedSummary={selectedSummary}
+        canReview={canReview}
         onSelectEntry={handleSelectEntry}
         onJumpNextUntranslated={handleJumpNextUntranslated}
         onToggleSelect={handleToggleSelect}
         onSelectAllFiltered={selectAllFiltered}
+        onClearSelection={handleClearSelection}
+        onBatchSetTechnical={async (technical) => {
+          await applyBatchTechnical(selectedEntryRefs, technical);
+          handleClearSelection();
+        }}
+        onBatchSetNeedsEdit={async (needsEdit, comment) => {
+          await applyBatchNeedsEdit(selectedEntryRefs, needsEdit, comment);
+          handleClearSelection();
+        }}
+        onBatchSetApproved={async (approved) => {
+          await applyBatchApproved(selectedEntryRefs, approved);
+          handleClearSelection();
+        }}
+        onOpenBatchContext={() => setBatchModal({ open: true, mode: 'context_note' })}
+        onOpenBatchVirtualFolder={() => setBatchModal({ open: true, mode: 'virtual_folder' })}
       />
 
       {/* Slide-Over Drawers (triggered from Icon Rail) */}

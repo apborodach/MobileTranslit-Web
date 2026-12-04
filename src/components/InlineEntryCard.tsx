@@ -11,7 +11,6 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { GlossaryTermDoc, MergedLocalizationEntry } from '../types/models';
-import { findMissingTags } from '../engines/localizationParser';
 import { HighlightedOriginalText } from './HighlightedOriginalText';
 
 interface InlineEntryCardProps {
@@ -73,9 +72,10 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
     }, [entry.contextNote]);
 
     const isDirty = draft !== entry.currentTranslation;
-    const liveMissingTags = entry.technical
-      ? []
-      : findMissingTags(entry.originalText, draft);
+    const liveMissingTags =
+      entry.technical || !draft.trim() || entry.extractedTags.length === 0
+        ? []
+        : entry.extractedTags.filter((tag) => !draft.includes(tag));
 
     const insertAtCursor = (snippet: string) => {
       const el = textareaRef.current;
@@ -122,7 +122,7 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
     const borderStyle = entry.needsEdit
       ? 'border-amberaccent/60 bg-ambercontainer/15'
       : entry.approved
-        ? 'border-emeraldaccent/35 bg-emeraldcontainer/10'
+        ? 'border-violet-400/45 bg-violet-950/20'
         : liveMissingTags.length > 0
           ? 'border-coralaccent/60 bg-coralcontainer/10'
           : isActive
@@ -185,8 +185,8 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
 
           <div className="flex flex-wrap items-center gap-1.5">
             {entry.approved && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emeraldcontainer px-2 py-0.5 text-[10.5px] font-semibold text-emeraldtext">
-                <CheckCircle2 className="h-3 w-3" />
+              <span className="inline-flex items-center gap-1 rounded-full border border-violet-400/40 bg-violet-500/20 px-2 py-0.5 text-[10.5px] font-semibold text-violet-200">
+                <CheckCircle2 className="h-3 w-3 text-violet-300" />
                 Утверждено
               </span>
             )}
@@ -352,8 +352,8 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
                     title="Утвердить перевод строки"
                     className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
                       entry.approved
-                        ? 'bg-emeraldcontainer/80 text-emeraldtext'
-                        : 'text-slate-400 hover:bg-surfacevar hover:text-emeraldtext'
+                        ? 'bg-violet-500/25 text-violet-200'
+                        : 'text-slate-400 hover:bg-surfacevar hover:text-violet-200'
                     }`}
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />

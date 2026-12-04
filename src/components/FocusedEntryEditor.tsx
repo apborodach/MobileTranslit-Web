@@ -16,7 +16,6 @@ import {
   Wrench,
 } from 'lucide-react';
 import type { GlossaryTermDoc, MergedLocalizationEntry } from '../types/models';
-import { findMissingTags } from '../engines/localizationParser';
 import { HighlightedOriginalText } from './HighlightedOriginalText';
 
 type ProblemsTab = 'all' | 'errors' | 'needs_edit';
@@ -148,8 +147,8 @@ export const FocusedEntryEditor: React.FC<FocusedEntryEditorProps> = ({
   const isDirty = Boolean(entry && draft !== entry.currentTranslation);
   const isContextDirty = Boolean(entry && contextDraft.trim() !== entry.contextNote.trim());
   const liveMissingTags = useMemo(() => {
-    if (!entry || entry.technical) return [];
-    return findMissingTags(entry.originalText, draft);
+    if (!entry || entry.technical || !draft.trim() || entry.extractedTags.length === 0) return [];
+    return entry.extractedTags.filter((tag) => !draft.includes(tag));
   }, [entry, draft]);
 
   const insertAtCursor = (snippet: string) => {
@@ -229,9 +228,11 @@ export const FocusedEntryEditor: React.FC<FocusedEntryEditorProps> = ({
       ? 'border-l-coralaccent'
       : entry.needsEdit
         ? 'border-l-amberaccent'
-        : entry.approved || entry.isDone
-          ? 'border-l-emeraldaccent'
-          : 'border-l-skyaccent';
+        : entry.approved
+          ? 'border-l-violet-400'
+          : entry.isDone
+            ? 'border-l-emeraldaccent'
+            : 'border-l-skyaccent';
 
   const openProblemsWithTab = (tab: ProblemsTab) => {
     if (problemsOpen && problemsTab === tab) {
@@ -364,8 +365,8 @@ export const FocusedEntryEditor: React.FC<FocusedEntryEditorProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold text-slate-200">Перевод</span>
                   {entry.approved && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emeraldcontainer/90 px-2 py-0.5 text-[10.5px] font-semibold text-emeraldtext">
-                      <CheckCircle2 className="h-3 w-3" />
+                    <span className="inline-flex items-center gap-1 rounded-full border border-violet-400/40 bg-violet-500/20 px-2 py-0.5 text-[10.5px] font-semibold text-violet-200">
+                      <CheckCircle2 className="h-3 w-3 text-violet-300" />
                       Утверждено
                     </span>
                   )}
@@ -649,8 +650,8 @@ export const FocusedEntryEditor: React.FC<FocusedEntryEditorProps> = ({
                     onClick={() => void onSetApproved(entry, !entry.approved)}
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-all ${
                       entry.approved
-                        ? 'border-emeraldaccent/70 bg-emeraldcontainer/70 text-emeraldtext'
-                        : 'border-outline bg-surfacelow text-slate-300 hover:border-emeraldaccent/60 hover:text-emeraldtext'
+                        ? 'border-violet-400/70 bg-violet-500/25 text-violet-100'
+                        : 'border-outline bg-surfacelow text-slate-300 hover:border-violet-400/60 hover:text-violet-200'
                     }`}
                   >
                     <ShieldCheck className="h-3.5 w-3.5" />

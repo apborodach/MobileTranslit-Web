@@ -92,31 +92,56 @@ export function observeStringEdits(
     return () => {};
   }
   const q = query(collection(getDb(), 'stringEdits'), where('repoId', '==', repoId));
+  const byId = new Map<string, StringEditDoc>();
+
   return onSnapshot(
     q,
     (snap) => {
-      onData(
-        snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            repoId: String(data.repoId || ''),
-            fileName: String(data.fileName || ''),
-            entryKey: String(data.entryKey || ''),
-            categoryId: String(data.categoryId || 'other'),
-            originalValue: String(data.originalValue || ''),
-            previousValue: String(data.previousValue || ''),
-            translatedValue: String(data.translatedValue || ''),
-            editorUserId: String(data.editorUserId || ''),
-            editorNickname: String(data.editorNickname || ''),
-            editorColorHex: String(data.editorColorHex || '#38BDF8'),
-            status: data.status === 'committed' ? 'committed' : 'pending',
-            commitSha: String(data.commitSha || ''),
-            createdAt: data.createdAt ?? null,
-            updatedAt: data.updatedAt ?? null,
-          };
-        })
-      );
+      let changed = false;
+      for (const change of snap.docChanges()) {
+        const d = change.doc;
+        if (change.type === 'removed') {
+          if (byId.delete(d.id)) changed = true;
+          continue;
+        }
+        const data = d.data();
+        const nextDoc: StringEditDoc = {
+          id: d.id,
+          repoId: String(data.repoId || ''),
+          fileName: String(data.fileName || ''),
+          entryKey: String(data.entryKey || ''),
+          categoryId: String(data.categoryId || 'other'),
+          originalValue: String(data.originalValue || ''),
+          previousValue: String(data.previousValue || ''),
+          translatedValue: String(data.translatedValue || ''),
+          editorUserId: String(data.editorUserId || ''),
+          editorNickname: String(data.editorNickname || ''),
+          editorColorHex: String(data.editorColorHex || '#38BDF8'),
+          status: data.status === 'committed' ? 'committed' : 'pending',
+          commitSha: String(data.commitSha || ''),
+          createdAt: data.createdAt ?? null,
+          updatedAt: data.updatedAt ?? null,
+        };
+        const prev = byId.get(d.id);
+        if (
+          prev &&
+          prev.translatedValue === nextDoc.translatedValue &&
+          prev.status === nextDoc.status &&
+          prev.commitSha === nextDoc.commitSha &&
+          prev.editorUserId === nextDoc.editorUserId &&
+          prev.editorNickname === nextDoc.editorNickname &&
+          prev.editorColorHex === nextDoc.editorColorHex &&
+          prev.previousValue === nextDoc.previousValue &&
+          getTimestampMillis(prev.updatedAt) === getTimestampMillis(nextDoc.updatedAt)
+        ) {
+          continue;
+        }
+        byId.set(d.id, nextDoc);
+        changed = true;
+      }
+      if (changed || snap.empty) {
+        onData(Array.from(byId.values()));
+      }
     },
     (err) => onError?.(err)
   );
@@ -132,29 +157,54 @@ export function observeStringMetadata(
     return () => {};
   }
   const q = query(collection(getDb(), 'stringMetadata'), where('repoId', '==', repoId));
+  const byId = new Map<string, StringMetadataDoc>();
+
   return onSnapshot(
     q,
     (snap) => {
-      onData(
-        snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            repoId: String(data.repoId || ''),
-            fileName: String(data.fileName || ''),
-            entryKey: String(data.entryKey || ''),
-            approved: Boolean(data.approved),
-            technical: Boolean(data.technical),
-            needsEdit: Boolean(data.needsEdit),
-            needsEditComment: String(data.needsEditComment || ''),
-            contextNote: String(data.contextNote || ''),
-            editedAfterNeedsEdit: Boolean(data.editedAfterNeedsEdit),
-            updatedById: String(data.updatedById || ''),
-            updatedByNickname: String(data.updatedByNickname || ''),
-            updatedAt: data.updatedAt ?? null,
-          };
-        })
-      );
+      let changed = false;
+      for (const change of snap.docChanges()) {
+        const d = change.doc;
+        if (change.type === 'removed') {
+          if (byId.delete(d.id)) changed = true;
+          continue;
+        }
+        const data = d.data();
+        const nextDoc: StringMetadataDoc = {
+          id: d.id,
+          repoId: String(data.repoId || ''),
+          fileName: String(data.fileName || ''),
+          entryKey: String(data.entryKey || ''),
+          approved: Boolean(data.approved),
+          technical: Boolean(data.technical),
+          needsEdit: Boolean(data.needsEdit),
+          needsEditComment: String(data.needsEditComment || ''),
+          contextNote: String(data.contextNote || ''),
+          editedAfterNeedsEdit: Boolean(data.editedAfterNeedsEdit),
+          updatedById: String(data.updatedById || ''),
+          updatedByNickname: String(data.updatedByNickname || ''),
+          updatedAt: data.updatedAt ?? null,
+        };
+        const prev = byId.get(d.id);
+        if (
+          prev &&
+          prev.approved === nextDoc.approved &&
+          prev.technical === nextDoc.technical &&
+          prev.needsEdit === nextDoc.needsEdit &&
+          prev.needsEditComment === nextDoc.needsEditComment &&
+          prev.contextNote === nextDoc.contextNote &&
+          prev.editedAfterNeedsEdit === nextDoc.editedAfterNeedsEdit &&
+          prev.updatedById === nextDoc.updatedById &&
+          getTimestampMillis(prev.updatedAt) === getTimestampMillis(nextDoc.updatedAt)
+        ) {
+          continue;
+        }
+        byId.set(d.id, nextDoc);
+        changed = true;
+      }
+      if (changed || snap.empty) {
+        onData(Array.from(byId.values()));
+      }
     },
     (err) => onError?.(err)
   );
@@ -574,27 +624,25 @@ export async function saveStringEdit(params: {
 }): Promise<void> {
   const docId = await entryDocId(params.repoId, params.fileName, params.entryKey);
   const docRef = doc(getDb(), 'stringEdits', docId);
-  const existing = await getDoc(docRef);
-  const base = {
-    repoId: params.repoId,
-    fileName: params.fileName.slice(0, 128),
-    entryKey: params.entryKey.slice(0, 256),
-    categoryId: (params.categoryId || 'other').slice(0, 64),
-    originalValue: params.originalValue.slice(0, 8000),
-    previousValue: params.previousValue.slice(0, 8000),
-    translatedValue: params.translatedValue.slice(0, 8000),
-    editorUserId: params.profile.id,
-    editorNickname: (params.profile.nickname || 'translator').slice(0, 64),
-    editorColorHex: (params.profile.avatarColor || '#38BDF8').slice(0, 9),
-    status: 'pending',
-    commitSha: '',
-    updatedAt: serverTimestamp(),
-  };
-  if (!existing.exists()) {
-    await setDoc(docRef, { ...base, createdAt: serverTimestamp() });
-  } else {
-    await updateDoc(docRef, base);
-  }
+  await setDoc(
+    docRef,
+    {
+      repoId: params.repoId,
+      fileName: params.fileName.slice(0, 128),
+      entryKey: params.entryKey.slice(0, 256),
+      categoryId: (params.categoryId || 'other').slice(0, 64),
+      originalValue: params.originalValue.slice(0, 8000),
+      previousValue: params.previousValue.slice(0, 8000),
+      translatedValue: params.translatedValue.slice(0, 8000),
+      editorUserId: params.profile.id,
+      editorNickname: (params.profile.nickname || 'translator').slice(0, 64),
+      editorColorHex: (params.profile.avatarColor || '#38BDF8').slice(0, 9),
+      status: 'pending',
+      commitSha: '',
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
 }
 
 export async function saveBatchStringEdits(
@@ -787,6 +835,70 @@ export async function setBatchStringsApproved(
         updatedAt: serverTimestamp(),
       };
       // Intentionally never clear needsEdit / needsEditComment during batch approval
+      batch.set(doc(db, 'stringMetadata', docId), payload, { merge: true });
+    }
+    await batch.commit();
+  }
+}
+
+export async function setBatchStringsTechnical(
+  repoId: string,
+  entries: VirtualFolderEntryRef[],
+  technical: boolean,
+  actor: UserProfile
+): Promise<void> {
+  const db = getDb();
+  for (let i = 0; i < entries.length; i += 350) {
+    const chunk = entries.slice(i, i + 350);
+    const batch = writeBatch(db);
+    for (const ref of chunk) {
+      const docId = await entryDocId(repoId, ref.fileName, ref.entryKey);
+      const payload: Record<string, unknown> = {
+        repoId,
+        fileName: ref.fileName.slice(0, 128),
+        entryKey: ref.entryKey.slice(0, 256),
+        technical,
+        updatedById: actor.id,
+        updatedByNickname: actor.nickname.slice(0, 64),
+        updatedAt: serverTimestamp(),
+      };
+      if (technical) {
+        payload.needsEdit = false;
+        payload.needsEditComment = '';
+      }
+      batch.set(doc(db, 'stringMetadata', docId), payload, { merge: true });
+    }
+    await batch.commit();
+  }
+}
+
+export async function setBatchStringsNeedsEdit(
+  repoId: string,
+  entries: VirtualFolderEntryRef[],
+  needsEdit: boolean,
+  comment: string,
+  actor: UserProfile
+): Promise<void> {
+  const db = getDb();
+  const cleanComment = needsEdit ? comment.trim().slice(0, 240) : '';
+  for (let i = 0; i < entries.length; i += 350) {
+    const chunk = entries.slice(i, i + 350);
+    const batch = writeBatch(db);
+    for (const ref of chunk) {
+      const docId = await entryDocId(repoId, ref.fileName, ref.entryKey);
+      const payload: Record<string, unknown> = {
+        repoId,
+        fileName: ref.fileName.slice(0, 128),
+        entryKey: ref.entryKey.slice(0, 256),
+        needsEdit,
+        needsEditComment: cleanComment,
+        updatedById: actor.id,
+        updatedByNickname: actor.nickname.slice(0, 64),
+        updatedAt: serverTimestamp(),
+      };
+      if (needsEdit) {
+        payload.approved = false;
+      }
       batch.set(doc(db, 'stringMetadata', docId), payload, { merge: true });
     }
     await batch.commit();

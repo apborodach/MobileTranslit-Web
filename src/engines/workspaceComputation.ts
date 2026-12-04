@@ -8,14 +8,17 @@ import {
   type GitCommitTimelineItem,
   type LangFileDoc,
   type MergedLocalizationEntry,
+  type MultiFilterMatchMode,
   type ParsedLocalizationFile,
   type RepositoryDoc,
   type RollbackLineRequest,
   type StringEditDoc,
   type StringFilterMode,
+  type StringFilterTag,
   type StringMetadataDoc,
   type TaskDoc,
   type TaskProgressUi,
+  type TextRange,
   type VirtualFolderDoc,
   getEffectiveCategoryRules,
   getPrefixTokens,
@@ -30,6 +33,58 @@ import {
   resolveCategoryForKey,
   translationCopyFileNameFor,
 } from './localizationParser';
+
+export interface BaseEntryTemplate {
+  compositeId: string;
+  fileName: string;
+  key: string;
+  lineNumber: number;
+  gitCommittedValue: string;
+  originalText: string;
+  extractedTags: string[];
+  originalTagRanges: TextRange[];
+  categoryId: string;
+  categoryLabel: string;
+  baseSearchPrefix: string; // `${keyLower}\n${originalLower}`
+  gitValLower: string;
+}
+
+export interface StaticBaseWorkspace {
+  rules: CategoryRule[];
+  allKnownNames: string[];
+  activeNonDeletedNames: string[];
+  activeNameSet: Set<string>;
+  pairedOrigByFile: Map<string, string | null>;
+  pairedTrByFile: Map<string, string | null>;
+  baseEntriesByFile: Map<string, BaseEntryTemplate[]>;
+}
+
+interface CachedEntryRecord {
+  base: BaseEntryTemplate;
+  pending: StringEditDoc | undefined;
+  latest: StringEditDoc | undefined;
+  meta: StringMetadataDoc | undefined;
+  entry: MergedLocalizationEntry;
+}
+
+interface CachedFileListRecord {
+  baseList: BaseEntryTemplate[];
+  entries: MergedLocalizationEntry[];
+  translatedKeys: number;
+  needsEditLines: number;
+}
+
+export interface WorkspaceEntryCache {
+  entries: Map<string, CachedEntryRecord>;
+  files: Map<string, CachedFileListRecord>;
+}
+
+export function createWorkspaceEntryCache(): WorkspaceEntryCache {
+  return {
+    entries: new Map(),
+    files: new Map(),
+  };
+}
 
 export interface Stage1ComputedData {
   effectiveActiveFile: string;
@@ -73,6 +128,188 @@ export function matchCategoryRule(key: string, rules: CategoryRule[]): CategoryR
   return null;
 }
 
+/**
+ * Heavy static indexing pass (tag RegExp extraction, category rule resolution, auto-clustering,
+ * lowercased search prefixes). Runs ONLY when GitHub files, category rules, reference file, or
+ * file list change — NEVER when saving translations or toggling metadata flags.
+ */
+export function computeStaticBaseWorkspace(params: {
+  ghFilesMap: Map<string, ParsedLocalizationFile>;
+  langDocs: LangFileDoc[];
+  referenceFileName: string;
+  rules: CategoryRule[];
+}): StaticBaseWorkspace {
+  const { ghFilesMap, langDocs, referenceFileName, rules } = params;
+  const langDocsByName = new Map(langDocs.map((d) => [d.fileName, d]));
+
+  const allKnownSet = new Set<string>([...ghFilesMap.keys(), ...langDocsByName.keys()]);
+  const allKnownNames = Array.from(allKnownSet).sort((a, b) => a.localeCompare(b));
+  const activeNonDeletedNames = allKnownNames.filter((name) => !langDocsByName.get(name)?.deleted);
+  const activeNameSet = new Set(activeNonDeletedNames);
+
+  const pairedOrigByFile = new Map<string, string | null>();
+  const pairedTrByFile = new Map<string, string | null>();
+
+  for (const fileName of allKnownNames) {
+    if (isTranslationCopyFileName(fileName)) {
+      const candidate = originalFileNameForTranslation(fileName);
+      pairedOrigByFile.set(
+        fileName,
+        candidate && activeNameSet.has(candidate) && candidate !== fileName ? candidate : null
+      );
+      pairedTrByFile.set(fileName, null);
+    } else {
+      pairedOrigByFile.set(fileName, null);
+      const candidate = translationCopyFileNameFor(fileName);
+      pairedTrByFile.set(
+        fileName,
+        activeNameSet.has(candidate) && candidate !== fileName ? candidate : null
+      );
+    }
+  }
+
+  const globalRefFile = referenceFileName ? ghFilesMap.get(referenceFileName) ?? null : null;
+  const baseEntriesByFile = new Map<string, BaseEntryTemplate[]>();
+
+  for (const fileName of activeNonDeletedNames) {
+    const parsedFile = ghFilesMap.get(fileName);
+    if (!parsedFile) continue;
+
+    const pairedOrigName = pairedOrigByFile.get(fileName) ?? null;
+    const pairedOrig = pairedOrigName ? ghFilesMap.get(pairedOrigName) ?? null : null;
+    const refFile =
+      pairedOrig ?? (globalRefFile && globalRefFile.fileName !== fileName ? globalRefFile : null);
+
+    const keysToDisplay: string[] = [];
+    if (pairedOrig && pairedOrig.entries.size > 0) {
+      const mergedKeys = new Set<string>([...pairedOrig.entries.keys(), ...parsedFile.entries.keys()]);
+      keysToDisplay.push(...mergedKeys);
+    } else {
+      keysToDisplay.push(...parsedFile.entries.keys());
+    }
+
+    const autoPrefixes = computeAutoClusterPrefixes(keysToDisplay, rules);
+    const list: BaseEntryTemplate[] = new Array(keysToDisplay.length);
+
+    for (let idx = 0; idx < keysToDisplay.length; idx++) {
+      const key = keysToDisplay[idx];
+      const gitVal = parsedFile.entries.get(key) ?? '';
+      const pairedOrigVal = pairedOrig?.entries.get(key);
+      const colOrigVal = parsedFile.originalColumnMap.get(key);
+      const refVal = refFile?.entries.get(key);
+      const originalText =
+        (pairedOrigVal && pairedOrigVal.trim() ? pairedOrigVal : null) ??
+        (colOrigVal && colOrigVal.trim() ? colOrigVal : null) ??
+        (refVal && refVal.trim() ? refVal : null) ??
+        gitVal;
+
+      const extractedTags = extractTags(originalText);
+      const originalTagRanges = findAllTagRanges(originalText);
+      const { id: categoryId, label: categoryLabel } = resolveCategoryForKey(
+        key,
+        rules,
+        autoPrefixes
+      );
+
+      list[idx] = {
+        compositeId: `${fileName}::${key}`,
+        fileName,
+        key,
+        lineNumber: idx + 1,
+        gitCommittedValue: gitVal,
+        originalText,
+        extractedTags,
+        originalTagRanges,
+        categoryId,
+        categoryLabel,
+        baseSearchPrefix: `${key.toLowerCase()}\n${originalText.toLowerCase()}`,
+        gitValLower: gitVal.toLowerCase(),
+      };
+    }
+
+    baseEntriesByFile.set(fileName, list);
+  }
+
+  return {
+    rules,
+    allKnownNames,
+    activeNonDeletedNames,
+    activeNameSet,
+    pairedOrigByFile,
+    pairedTrByFile,
+    baseEntriesByFile,
+  };
+}
+
+function buildMergedEntry(
+  base: BaseEntryTemplate,
+  pending: StringEditDoc | undefined,
+  latest: StringEditDoc | undefined,
+  meta: StringMetadataDoc | undefined
+): MergedLocalizationEntry {
+  const currentTranslation = pending ? pending.translatedValue : base.gitCommittedValue;
+  const isTechnical = meta?.technical === true;
+  const trimmedTranslation = currentTranslation.trim();
+  const missingTags =
+    !trimmedTranslation || isTechnical || base.extractedTags.length === 0
+      ? []
+      : base.extractedTags.filter((tag) => !currentTranslation.includes(tag));
+
+  const contextNote = meta?.contextNote ?? '';
+  const needsEditComment = meta?.needsEditComment ?? '';
+  const approved = meta?.approved === true;
+  const needsEdit = meta?.needsEdit === true;
+  const editedAfterNeedsEdit = meta?.editedAfterNeedsEdit === true;
+
+  let status: EntryStatus = 'TRANSLATED';
+  if (needsEdit) status = 'NEEDS_EDIT';
+  else if (isTechnical) status = 'TECHNICAL';
+  else if (approved) status = 'APPROVED';
+  else if (!trimmedTranslation) status = 'UNTRANSLATED';
+  else if (missingTags.length > 0) status = 'TAG_ERROR';
+  else if (pending) status = 'PENDING_DRAFT';
+
+  const isDone = isTechnical || (trimmedTranslation.length > 0 && missingTags.length === 0);
+
+  const transLower = pending ? currentTranslation.toLowerCase() : base.gitValLower;
+  const searchBlob = contextNote
+    ? `${base.baseSearchPrefix}\n${transLower}\n${contextNote.toLowerCase()}`
+    : `${base.baseSearchPrefix}\n${transLower}`;
+
+  return {
+    compositeId: base.compositeId,
+    fileName: base.fileName,
+    key: base.key,
+    categoryId: base.categoryId,
+    categoryLabel: base.categoryLabel,
+    originalText: base.originalText,
+    gitCommittedValue: base.gitCommittedValue,
+    currentTranslation,
+    missingTags,
+    extractedTags: base.extractedTags,
+    originalTagRanges: base.originalTagRanges,
+    searchBlob,
+    isPendingDraft: Boolean(pending),
+    lastEditorUserId: pending?.editorUserId || latest?.editorUserId || '',
+    lastEditorNickname: pending?.editorNickname || latest?.editorNickname || '',
+    lastEditorColorHex: pending?.editorColorHex || latest?.editorColorHex || '#38BDF8',
+    lastEditedAtMillis:
+      getTimestampMillis(pending?.updatedAt) ||
+      getTimestampMillis(latest?.updatedAt) ||
+      getTimestampMillis(meta?.updatedAt) ||
+      0,
+    lineNumber: base.lineNumber,
+    approved,
+    technical: isTechnical,
+    needsEdit,
+    needsEditComment,
+    contextNote,
+    editedAfterNeedsEdit,
+    status,
+    isDone,
+  };
+}
+
 export function computeWorkspaceStage1(params: {
   repo: RepositoryDoc | null;
   langDocs: LangFileDoc[];
@@ -84,6 +321,8 @@ export function computeWorkspaceStage1(params: {
   ghFilesMap: Map<string, ParsedLocalizationFile>;
   ghCommits: GitCommitTimelineItem[];
   selectedFileName: string;
+  staticBase?: StaticBaseWorkspace;
+  entryCache?: WorkspaceEntryCache;
 }): Stage1ComputedData {
   const {
     repo,
@@ -96,182 +335,148 @@ export function computeWorkspaceStage1(params: {
     ghFilesMap,
     ghCommits,
     selectedFileName,
+    entryCache,
   } = params;
 
-  const rules = getEffectiveCategoryRules(repo);
+  const rules = params.staticBase?.rules ?? getEffectiveCategoryRules(repo);
+  const explicitRefName = repo?.referenceFileName ?? '';
+  const staticBase =
+    params.staticBase ??
+    computeStaticBaseWorkspace({
+      ghFilesMap,
+      langDocs,
+      referenceFileName: explicitRefName,
+      rules,
+    });
+
   const fileTitles = repo?.fileTitles ?? {};
   const approvedFolderIds = new Set(repo?.approvedFolderIds ?? []);
   const langDocsByName = new Map(langDocs.map((d) => [d.fileName, d]));
 
-  const pendingEdits = edits
-    .filter((e) => e.status === 'pending')
-    .sort((a, b) => getTimestampMillis(b.updatedAt) - getTimestampMillis(a.updatedAt));
-
-  const pendingByFile = new Map<string, StringEditDoc[]>();
-  for (const p of pendingEdits) {
-    const arr = pendingByFile.get(p.fileName) ?? [];
-    arr.push(p);
-    pendingByFile.set(p.fileName, arr);
-  }
-
+  // Single-pass O(N) extraction of pending edits and latest edit per composite key (no full array sort)
+  const pendingEdits: StringEditDoc[] = [];
+  const pendingByFile = new Map<string, Map<string, StringEditDoc>>();
   const latestEditByComposite = new Map<string, StringEditDoc>();
-  const sortedEdits = [...edits].sort(
-    (a, b) => getTimestampMillis(b.updatedAt) - getTimestampMillis(a.updatedAt)
-  );
-  for (const e of sortedEdits) {
+  const latestTsByComposite = new Map<string, number>();
+
+  for (let i = 0; i < edits.length; i++) {
+    const e = edits[i];
+    const ts = getTimestampMillis(e.updatedAt);
     const cid = `${e.fileName}::${e.entryKey}`;
-    if (!latestEditByComposite.has(cid)) latestEditByComposite.set(cid, e);
+
+    if (e.status === 'pending') {
+      pendingEdits.push(e);
+      let fileMap = pendingByFile.get(e.fileName);
+      if (!fileMap) {
+        fileMap = new Map<string, StringEditDoc>();
+        pendingByFile.set(e.fileName, fileMap);
+      }
+      const prevPending = fileMap.get(e.entryKey);
+      if (!prevPending || ts >= getTimestampMillis(prevPending.updatedAt)) {
+        fileMap.set(e.entryKey, e);
+      }
+    }
+
+    const prevTs = latestTsByComposite.get(cid);
+    if (prevTs === undefined || ts >= prevTs) {
+      latestTsByComposite.set(cid, ts);
+      latestEditByComposite.set(cid, e);
+    }
   }
+
+  pendingEdits.sort((a, b) => getTimestampMillis(b.updatedAt) - getTimestampMillis(a.updatedAt));
 
   const metadataByComposite = new Map<string, StringMetadataDoc>();
-  for (const m of metadataDocs) {
+  for (let i = 0; i < metadataDocs.length; i++) {
+    const m = metadataDocs[i];
     metadataByComposite.set(`${m.fileName}::${m.entryKey}`, m);
   }
 
-  const allKnownSet = new Set<string>([...ghFilesMap.keys(), ...langDocsByName.keys()]);
-  const allKnownNames = Array.from(allKnownSet).sort((a, b) => a.localeCompare(b));
-  const activeNonDeletedNames = allKnownNames.filter((name) => !langDocsByName.get(name)?.deleted);
-  const activeNameSet = new Set(activeNonDeletedNames);
-
-  const resolveAutoPairedOriginal = (fileName: string): string | null => {
-    if (!isTranslationCopyFileName(fileName)) return null;
-    const candidate = originalFileNameForTranslation(fileName);
-    return candidate && activeNameSet.has(candidate) && candidate !== fileName ? candidate : null;
-  };
-
-  const resolveAutoPairedTranslationCopy = (fileName: string): string | null => {
-    if (isTranslationCopyFileName(fileName)) return null;
-    const candidate = translationCopyFileNameFor(fileName);
-    return activeNameSet.has(candidate) && candidate !== fileName ? candidate : null;
-  };
+  const { allKnownNames, activeNonDeletedNames, activeNameSet, pairedOrigByFile, pairedTrByFile } =
+    staticBase;
 
   let effectiveActiveFile = '';
   if (selectedFileName && activeNameSet.has(selectedFileName)) {
     effectiveActiveFile = selectedFileName;
   } else {
     effectiveActiveFile =
-      activeNonDeletedNames.find((n) => resolveAutoPairedOriginal(n) !== null) ??
+      activeNonDeletedNames.find((n) => (pairedOrigByFile.get(n) ?? null) !== null) ??
       activeNonDeletedNames.find((n) => isTranslationCopyFileName(n)) ??
       activeNonDeletedNames[0] ??
       '';
   }
 
-  const explicitRefName = repo?.referenceFileName ?? '';
-  const autoOrigForActive = resolveAutoPairedOriginal(effectiveActiveFile);
+  const autoOrigForActive = pairedOrigByFile.get(effectiveActiveFile) ?? null;
   const effectiveRefName = autoOrigForActive ?? explicitRefName;
-  const globalRefFile = explicitRefName ? ghFilesMap.get(explicitRefName) ?? null : null;
 
   const entriesByFile = new Map<string, MergedLocalizationEntry[]>();
   const entriesByCompositeId = new Map<string, MergedLocalizationEntry>();
+  const fileStatsByFile = new Map<string, { translatedKeys: number; needsEditLines: number }>();
 
   for (const fileName of activeNonDeletedNames) {
-    const parsedFile = ghFilesMap.get(fileName);
-    if (!parsedFile) continue;
-    const pairedOrigName = resolveAutoPairedOriginal(fileName);
-    const pairedOrig = pairedOrigName ? ghFilesMap.get(pairedOrigName) ?? null : null;
-    const refFile = pairedOrig ?? (globalRefFile && globalRefFile.fileName !== fileName ? globalRefFile : null);
+    const baseList = staticBase.baseEntriesByFile.get(fileName);
+    if (!baseList) continue;
 
-    const filePendingByKey = new Map(
-      (pendingByFile.get(fileName) ?? []).map((p) => [p.entryKey, p])
-    );
+    const filePendingByKey = pendingByFile.get(fileName);
+    const cachedFile = entryCache?.files.get(fileName);
+    const canReuseFileArray = Boolean(cachedFile && cachedFile.baseList === baseList);
 
-    const keysToDisplay: string[] = [];
-    if (pairedOrig && pairedOrig.entries.size > 0) {
-      const mergedKeys = new Set<string>([...pairedOrig.entries.keys(), ...parsedFile.entries.keys()]);
-      keysToDisplay.push(...mergedKeys);
+    let fileChanged = !canReuseFileArray;
+    const list: MergedLocalizationEntry[] = new Array(baseList.length);
+    let translatedKeys = 0;
+    let needsEditLines = 0;
+
+    for (let idx = 0; idx < baseList.length; idx++) {
+      const base = baseList[idx];
+      const pending = filePendingByKey?.get(base.key);
+      const latest = latestEditByComposite.get(base.compositeId);
+      const meta = metadataByComposite.get(base.compositeId);
+
+      const cached = entryCache?.entries.get(base.compositeId);
+      let entry: MergedLocalizationEntry;
+
+      if (
+        cached &&
+        cached.base === base &&
+        cached.pending === pending &&
+        cached.latest === latest &&
+        cached.meta === meta
+      ) {
+        entry = cached.entry;
+      } else {
+        entry = buildMergedEntry(base, pending, latest, meta);
+        fileChanged = true;
+        entryCache?.entries.set(base.compositeId, {
+          base,
+          pending,
+          latest,
+          meta,
+          entry,
+        });
+      }
+
+      list[idx] = entry;
+      entriesByCompositeId.set(base.compositeId, entry);
+      if (entry.isDone) translatedKeys++;
+      if (entry.needsEdit) needsEditLines++;
+    }
+
+    if (!fileChanged && cachedFile) {
+      entriesByFile.set(fileName, cachedFile.entries);
+      fileStatsByFile.set(fileName, {
+        translatedKeys: cachedFile.translatedKeys,
+        needsEditLines: cachedFile.needsEditLines,
+      });
     } else {
-      keysToDisplay.push(...parsedFile.entries.keys());
+      entriesByFile.set(fileName, list);
+      fileStatsByFile.set(fileName, { translatedKeys, needsEditLines });
+      entryCache?.files.set(fileName, {
+        baseList,
+        entries: list,
+        translatedKeys,
+        needsEditLines,
+      });
     }
-
-    const autoPrefixes = computeAutoClusterPrefixes(keysToDisplay, rules);
-    const list: MergedLocalizationEntry[] = [];
-
-    for (let idx = 0; idx < keysToDisplay.length; idx++) {
-      const key = keysToDisplay[idx];
-      const gitVal = parsedFile.entries.get(key) ?? '';
-      const compositeId = `${fileName}::${key}`;
-      const pending = filePendingByKey.get(key);
-      const latest = latestEditByComposite.get(compositeId);
-      const meta = metadataByComposite.get(compositeId);
-
-      const currentTranslation = pending ? pending.translatedValue : gitVal;
-      const pairedOrigVal = pairedOrig?.entries.get(key);
-      const colOrigVal = parsedFile.originalColumnMap.get(key);
-      const refVal = refFile?.entries.get(key);
-      const originalText =
-        (pairedOrigVal && pairedOrigVal.trim() ? pairedOrigVal : null) ??
-        (colOrigVal && colOrigVal.trim() ? colOrigVal : null) ??
-        (refVal && refVal.trim() ? refVal : null) ??
-        gitVal;
-
-      const extractedTags = extractTags(originalText);
-      const tagRanges = findAllTagRanges(originalText);
-      const isTechnical = meta?.technical === true;
-      const missingTags =
-        !currentTranslation.trim() || isTechnical || extractedTags.length === 0
-          ? []
-          : extractedTags.filter((tag) => !currentTranslation.includes(tag));
-
-      const { id: resolvedCatId, label: resolvedCatLabel } = resolveCategoryForKey(
-        key,
-        rules,
-        autoPrefixes
-      );
-      const contextNote = meta?.contextNote ?? '';
-      const needsEditComment = meta?.needsEditComment ?? '';
-      const approved = meta?.approved === true;
-      const needsEdit = meta?.needsEdit === true;
-      const editedAfterNeedsEdit = meta?.editedAfterNeedsEdit === true;
-
-      let status: EntryStatus = 'TRANSLATED';
-      if (needsEdit) status = 'NEEDS_EDIT';
-      else if (isTechnical) status = 'TECHNICAL';
-      else if (approved) status = 'APPROVED';
-      else if (!currentTranslation.trim()) status = 'UNTRANSLATED';
-      else if (missingTags.length > 0) status = 'TAG_ERROR';
-      else if (pending) status = 'PENDING_DRAFT';
-
-      const isDone = isTechnical || (currentTranslation.trim().length > 0 && missingTags.length === 0);
-
-      const searchBlob = `${key.toLowerCase()}\n${originalText.toLowerCase()}\n${currentTranslation.toLowerCase()}${contextNote ? `\n${contextNote.toLowerCase()}` : ''}`;
-
-      const entry: MergedLocalizationEntry = {
-        compositeId,
-        fileName,
-        key,
-        categoryId: resolvedCatId,
-        categoryLabel: resolvedCatLabel,
-        originalText,
-        gitCommittedValue: gitVal,
-        currentTranslation,
-        missingTags,
-        extractedTags,
-        originalTagRanges: tagRanges,
-        searchBlob,
-        isPendingDraft: Boolean(pending),
-        lastEditorUserId: pending?.editorUserId || latest?.editorUserId || '',
-        lastEditorNickname: pending?.editorNickname || latest?.editorNickname || '',
-        lastEditorColorHex: pending?.editorColorHex || latest?.editorColorHex || '#38BDF8',
-        lastEditedAtMillis:
-          getTimestampMillis(pending?.updatedAt) ||
-          getTimestampMillis(latest?.updatedAt) ||
-          getTimestampMillis(meta?.updatedAt) ||
-          0,
-        lineNumber: idx + 1,
-        approved,
-        technical: isTechnical,
-        needsEdit,
-        needsEditComment,
-        contextNote,
-        editedAfterNeedsEdit,
-        status,
-        isDone,
-      };
-      list.push(entry);
-      entriesByCompositeId.set(compositeId, entry);
-    }
-
-    entriesByFile.set(fileName, list);
   }
 
   // File summaries (APPROVED sorted to bottom, needsEdit surfaced to top)
@@ -280,15 +485,14 @@ export function computeWorkspaceStage1(params: {
       const parsed = ghFilesMap.get(name);
       const doc = langDocsByName.get(name);
       const fileEntries = entriesByFile.get(name) ?? [];
-      const pendingForFile = pendingByFile.get(name) ?? [];
+      const stats = fileStatsByFile.get(name);
+      const pendingCount = pendingByFile.get(name)?.size ?? 0;
       const totalKeys = fileEntries.length > 0 ? fileEntries.length : Number(doc?.totalKeys ?? 0);
       const translatedKeys =
-        fileEntries.length > 0
-          ? fileEntries.filter((e) => e.isDone).length
-          : Number(doc?.translatedKeys ?? 0);
-      const needsEditLines = fileEntries.filter((e) => e.needsEdit).length;
-      const pairedOrigName = resolveAutoPairedOriginal(name);
-      const pairedTrName = resolveAutoPairedTranslationCopy(name);
+        fileEntries.length > 0 && stats ? stats.translatedKeys : Number(doc?.translatedKeys ?? 0);
+      const needsEditLines = stats?.needsEditLines ?? 0;
+      const pairedOrigName = pairedOrigByFile.get(name) ?? null;
+      const pairedTrName = pairedTrByFile.get(name) ?? null;
       const pairedFile = pairedOrigName ?? pairedTrName ?? '';
       const displayTitle = fileTitles[name] ?? '';
 
@@ -301,7 +505,7 @@ export function computeWorkspaceStage1(params: {
         gitSha: parsed?.gitSha ?? doc?.gitSha ?? '',
         totalKeys,
         translatedKeys,
-        pendingCount: pendingForFile.length,
+        pendingCount,
         isDeletedQueued: doc?.deleted === true,
         deletedByName: doc?.deletedByName ?? '',
         isTranslationCopy: pairedOrigName !== null || isTranslationCopyFileName(name),
@@ -312,7 +516,8 @@ export function computeWorkspaceStage1(params: {
         needsEdit: doc?.needsEdit === true,
         needsEditComment: doc?.needsEditComment ?? '',
         needsEditLinesCount: needsEditLines,
-        progressPercent: totalKeys === 0 ? 0 : Math.min(100, Math.floor((translatedKeys * 100) / totalKeys)),
+        progressPercent:
+          totalKeys === 0 ? 0 : Math.min(100, Math.floor((translatedKeys * 100) / totalKeys)),
       };
     })
     .sort((a, b) => {
@@ -326,10 +531,14 @@ export function computeWorkspaceStage1(params: {
 
   // Category + v1 Auto-Clustered Folders
   const groupedByCat = new Map<string, MergedLocalizationEntry[]>();
-  for (const e of allEntriesForActiveFile) {
-    const arr = groupedByCat.get(e.categoryId) ?? [];
+  for (let i = 0; i < allEntriesForActiveFile.length; i++) {
+    const e = allEntriesForActiveFile[i];
+    let arr = groupedByCat.get(e.categoryId);
+    if (!arr) {
+      arr = [];
+      groupedByCat.set(e.categoryId, arr);
+    }
     arr.push(e);
-    groupedByCat.set(e.categoryId, arr);
   }
 
   const categoryFolders: FolderCluster[] = [];
@@ -347,12 +556,23 @@ export function computeWorkspaceStage1(params: {
     explicitApproved = false
   ): FolderCluster => {
     const totalCount = catEntries.length;
-    const translatedCount = catEntries.filter((e) => e.isDone).length;
-    const untranslatedCount = catEntries.filter((e) => !e.isDone && e.missingTags.length === 0).length;
-    const errorCount = catEntries.filter((e) => e.missingTags.length > 0).length;
-    const pendingCount = catEntries.filter((e) => e.isPendingDraft).length;
-    const needsEditCount = catEntries.filter((e) => e.needsEdit).length;
-    const approvedCount = catEntries.filter((e) => e.approved).length;
+    let translatedCount = 0;
+    let untranslatedCount = 0;
+    let errorCount = 0;
+    let pendingCount = 0;
+    let needsEditCount = 0;
+    let approvedCount = 0;
+
+    for (let i = 0; i < catEntries.length; i++) {
+      const e = catEntries[i];
+      if (e.isDone) translatedCount++;
+      else if (e.missingTags.length === 0) untranslatedCount++;
+      if (e.missingTags.length > 0) errorCount++;
+      if (e.isPendingDraft) pendingCount++;
+      if (e.needsEdit) needsEditCount++;
+      if (e.approved) approvedCount++;
+    }
+
     const folderKey = folderApprovalKey(effectiveActiveFile, id);
     const approved = isVirtual
       ? explicitApproved || (totalCount > 0 && approvedCount === totalCount)
@@ -376,7 +596,8 @@ export function computeWorkspaceStage1(params: {
       virtualFolderId,
       virtualColorHex,
       approved,
-      progressPercent: totalCount === 0 ? 0 : Math.min(100, Math.floor((translatedCount * 100) / totalCount)),
+      progressPercent:
+        totalCount === 0 ? 0 : Math.min(100, Math.floor((translatedCount * 100) / totalCount)),
     };
   };
 
@@ -526,10 +747,73 @@ export function indexAndSliceByLineRange(
   startLine: number,
   endLine: number
 ): MergedLocalizationEntry[] {
-  const numbered = entries.map((e, idx) =>
-    e.lineNumber === idx + 1 ? e : { ...e, lineNumber: idx + 1 }
-  );
+  let needsReindex = false;
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i].lineNumber !== i + 1) {
+      needsReindex = true;
+      break;
+    }
+  }
+  const numbered = needsReindex
+    ? entries.map((e, idx) => (e.lineNumber === idx + 1 ? e : { ...e, lineNumber: idx + 1 }))
+    : entries;
   return sliceEntriesByLineRange(numbered, startLine, endLine);
+}
+
+function matchesSingleFilterTag(
+  entry: MergedLocalizationEntry,
+  tag: Exclude<StringFilterTag, 'MY_DRAFTS'>
+): boolean {
+  switch (tag) {
+    case 'UNTRANSLATED':
+      return !entry.technical && entry.currentTranslation.trim().length === 0;
+    case 'NEEDS_EDIT':
+      return entry.needsEdit;
+    case 'TAG_ERRORS':
+      return !entry.technical && entry.missingTags.length > 0;
+    case 'TECHNICAL':
+      return entry.technical;
+    case 'APPROVED':
+      return entry.approved;
+  }
+}
+
+export function filterEntriesByTags(
+  baseEntries: MergedLocalizationEntry[],
+  activeTags: Set<StringFilterTag>,
+  matchMode: MultiFilterMatchMode,
+  myPendingCompositeSet: Set<string>,
+  sortByPriority: boolean
+): MergedLocalizationEntry[] {
+  let filtered: MergedLocalizationEntry[];
+  if (activeTags.size === 0) {
+    filtered = sortByPriority ? [...baseEntries] : baseEntries;
+  } else {
+    const requireMyDrafts = activeTags.has('MY_DRAFTS');
+    const statusTags: Array<Exclude<StringFilterTag, 'MY_DRAFTS'>> = [];
+    for (const t of activeTags) {
+      if (t !== 'MY_DRAFTS') statusTags.push(t);
+    }
+
+    filtered = baseEntries.filter((entry) => {
+      if (requireMyDrafts && !myPendingCompositeSet.has(entry.compositeId)) {
+        return false;
+      }
+      if (statusTags.length === 0) return true;
+      if (matchMode === 'AND') {
+        return statusTags.every((t) => matchesSingleFilterTag(entry, t));
+      }
+      return statusTags.some((t) => matchesSingleFilterTag(entry, t));
+    });
+  }
+
+  if (!sortByPriority) return filtered;
+
+  return filtered.sort((a, b) => {
+    if (a.approved !== b.approved) return a.approved ? 1 : -1;
+    if (a.needsEdit !== b.needsEdit) return a.needsEdit ? -1 : 1;
+    return a.lineNumber - b.lineNumber;
+  });
 }
 
 export function filterAndSortEntries(
@@ -544,13 +828,13 @@ export function filterAndSortEntries(
         matchesFilter = true;
         break;
       case 'UNTRANSLATED':
-        matchesFilter = !entry.isDone && !entry.needsEdit;
+        matchesFilter = !entry.technical && entry.currentTranslation.trim().length === 0;
         break;
       case 'NEEDS_EDIT':
         matchesFilter = entry.needsEdit;
         break;
       case 'TAG_ERRORS':
-        matchesFilter = entry.missingTags.length > 0;
+        matchesFilter = !entry.technical && entry.missingTags.length > 0;
         break;
       case 'TECHNICAL':
         matchesFilter = entry.technical;
