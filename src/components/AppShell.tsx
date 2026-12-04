@@ -46,19 +46,19 @@ export const AppShell: React.FC<AppShellProps> = ({
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slatebg text-slate-50">
       {/* Top Desktop Header */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-outline bg-surfacelow px-4">
-        <div className="flex items-center gap-5">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-outline bg-surfacelow px-3.5">
+        <div className="flex items-center gap-4">
           {/* Brand */}
           <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-skycontainer text-skyaccent">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-skycontainer text-skyaccent">
               <Languages className="h-4 w-4" />
             </div>
-            <div className="hidden sm:block">
+            <div className="hidden sm:flex sm:items-center sm:gap-2">
               <span className="font-display text-sm font-bold tracking-tight text-slate-50">
                 MobileTranslit
               </span>
               {activeRepo && (
-                <span className="ml-2 rounded bg-surface px-1.5 py-0.5 font-mono-code text-[10px] text-slate-400">
+                <span className="rounded bg-surface px-1.5 py-0.5 font-mono-code text-[10px] text-slate-400">
                   {activeRepo.owner}/{activeRepo.repo}
                 </span>
               )}

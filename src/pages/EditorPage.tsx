@@ -29,6 +29,7 @@ import { useWorkspace } from '../context/WorkspaceContext';
 import { ChangesPanel } from '../components/ChangesPanel';
 import { FocusedEntryEditor } from '../components/FocusedEntryEditor';
 import {
+  type ListSortMode,
   type SearchFieldScope,
   StringsListPanel,
 } from '../components/StringsListPanel';
@@ -149,6 +150,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
   const [onlyMyDrafts, setOnlyMyDrafts] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<SearchFieldScope>('all');
+  const [sortMode, setSortMode] = useState<ListSortMode>('file_order');
   const [visibleLimit, setVisibleLimit] = useState(PAGE_STEP);
   const [activeCompositeId, setActiveCompositeId] = useState<string | null>(null);
   const [multiSelectMode, setMultiSelectMode] = useState(false);
@@ -258,8 +260,14 @@ export const EditorPage: React.FC<EditorPageProps> = ({
       ? rangedBaseEntries.filter((e) => myPendingCompositeSet.has(e.compositeId))
       : filterAndSortEntries(rangedBaseEntries, filterMode, '');
 
-    if (!searchQuery.trim()) return statusFiltered;
-    return statusFiltered.filter((e) => matchesRichSearch(e, searchQuery, searchScope));
+    const searched = searchQuery.trim()
+      ? statusFiltered.filter((e) => matchesRichSearch(e, searchQuery, searchScope))
+      : statusFiltered;
+
+    if (sortMode === 'file_order') {
+      return [...searched].sort((a, b) => a.lineNumber - b.lineNumber);
+    }
+    return searched;
   }, [
     rangedBaseEntries,
     onlyMyDrafts,
@@ -267,6 +275,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
     filterMode,
     searchQuery,
     searchScope,
+    sortMode,
   ]);
 
   const visibleListEntries = useMemo(
@@ -384,6 +393,18 @@ export const EditorPage: React.FC<EditorPageProps> = ({
     },
     [filteredEntries, activeEntryIndex]
   );
+
+  const handleJumpNextUntranslated = useCallback(() => {
+    if (filteredEntries.length === 0) return;
+    const start = activeEntryIndex >= 0 ? activeEntryIndex + 1 : 0;
+    const found =
+      filteredEntries.slice(start).find((e) => !e.isDone) ??
+      filteredEntries.slice(0, start).find((e) => !e.isDone);
+    if (found) {
+      setActiveCompositeId(found.compositeId);
+      requestAnimationFrame(() => focusInputRef.current?.focus());
+    }
+  }, [filteredEntries, activeEntryIndex]);
 
   const handleToggleSelect = useCallback(
     (compositeId: string, shiftKey: boolean) => {
@@ -818,6 +839,10 @@ export const EditorPage: React.FC<EditorPageProps> = ({
         }}
         searchScope={searchScope}
         onChangeSearchScope={setSearchScope}
+        sortMode={sortMode}
+        onToggleSortMode={() =>
+          setSortMode((m) => (m === 'file_order' ? 'priority' : 'file_order'))
+        }
         filterMode={filterMode}
         onChangeFilterMode={(mode) => {
           setFilterMode(mode);
@@ -837,6 +862,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
         }}
         selectedIds={selectedIds}
         onSelectEntry={handleSelectEntry}
+        onJumpNextUntranslated={handleJumpNextUntranslated}
         onToggleSelect={handleToggleSelect}
         onSelectAllFiltered={selectAllFiltered}
       />

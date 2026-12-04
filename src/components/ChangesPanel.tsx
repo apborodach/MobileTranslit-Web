@@ -164,12 +164,14 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
                         {preview}
                       </p>
                     </div>
-                    <p
-                      className="mt-0.5 truncate pl-3.5 font-mono-code text-[10px] text-slate-500"
-                      title={`${edit.fileName} • ${edit.entryKey}`}
-                    >
-                      {edit.entryKey}
-                    </p>
+                    <div className="mt-0.5 flex items-center gap-1.5 pl-3.5">
+                      <span className="truncate font-mono-code text-[10px] text-slate-500">
+                        {edit.entryKey}
+                      </span>
+                      <span className="shrink-0 rounded bg-surface px-1 py-0.2 font-mono-code text-[9.5px] text-slate-400">
+                        {edit.fileName}
+                      </span>
+                    </div>
                   </div>
 
                   <button

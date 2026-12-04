@@ -100,19 +100,20 @@ export const FocusedEntryEditor: React.FC<FocusedEntryEditorProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const needsEditInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Isolate sync effects per field so remote metadata changes never wipe unsaved translation typing
   useEffect(() => {
     setDraft(entry?.currentTranslation ?? '');
+    setJustSaved(false);
+  }, [entry?.compositeId, entry?.currentTranslation]);
+
+  useEffect(() => {
     setContextDraft(entry?.contextNote ?? '');
+  }, [entry?.compositeId, entry?.contextNote]);
+
+  useEffect(() => {
     setNeedsEditComment(entry?.needsEditComment ?? '');
     setShowNeedsEditBox(Boolean(entry?.needsEdit));
-    setJustSaved(false);
-  }, [
-    entry?.compositeId,
-    entry?.currentTranslation,
-    entry?.contextNote,
-    entry?.needsEdit,
-    entry?.needsEditComment,
-  ]);
+  }, [entry?.compositeId, entry?.needsEdit, entry?.needsEditComment]);
 
   // Compute scope problems for the bottom bar
   const { errorEntries, needsEditEntries, allProblemEntries } = useMemo(() => {
@@ -450,28 +451,41 @@ export const FocusedEntryEditor: React.FC<FocusedEntryEditorProps> = ({
 
               {/* Author + Timestamp & Save Controls Footer (Screenshot 1 inspired) */}
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                <p className="text-[11.5px] text-slate-400">
-                  {entry.lastEditorNickname ? (
-                    <>
-                      Изменено:{' '}
-                      <span className="font-semibold text-slate-200">
-                        @{entry.lastEditorNickname}
-                      </span>
-                      {entry.lastEditedAtMillis > 0 && (
-                        <span className="text-slate-500">
-                          , {formatDateTime(entry.lastEditedAtMillis)}
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-[11.5px] text-slate-400">
+                    {entry.lastEditorNickname ? (
+                      <>
+                        Изменено:{' '}
+                        <span className="font-semibold text-slate-200">
+                          @{entry.lastEditorNickname}
                         </span>
-                      )}
-                      {isMyPendingDraft && (
-                        <span className="text-sky-400"> — черновик</span>
-                      )}
-                    </>
-                  ) : (
-                    <span className="text-slate-500">Изменений в MobileTranslit пока нет</span>
+                        {entry.lastEditedAtMillis > 0 && (
+                          <span className="text-slate-500">
+                            , {formatDateTime(entry.lastEditedAtMillis)}
+                          </span>
+                        )}
+                        {isMyPendingDraft && (
+                          <span className="text-sky-400"> — в очереди коммита</span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-slate-500">Изменений в MobileTranslit пока нет</span>
+                    )}
+                  </p>
+                  {isMyPendingDraft && entry.gitCommittedValue !== entry.currentTranslation && (
+                    <p
+                      className="truncate text-[11px] text-slate-500"
+                      title={entry.gitCommittedValue || '(пусто)'}
+                    >
+                      Было в Git:{' '}
+                      <span className="font-mono-code text-slate-400">
+                        {entry.gitCommittedValue || '(пусто)'}
+                      </span>
+                    </p>
                   )}
-                </p>
+                </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-1.5">
                   {justSaved && !isDirty && (
                     <span className="animate-fade-in inline-flex items-center gap-1 text-xs font-medium text-emeraldaccent">
                       <Check className="h-3.5 w-3.5" />
@@ -484,12 +498,26 @@ export const FocusedEntryEditor: React.FC<FocusedEntryEditorProps> = ({
                     onClick={() => void triggerSave(false)}
                     className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all active:scale-[0.98] ${
                       isDirty
-                        ? 'bg-skyaccent text-slate-950 hover:bg-sky-300'
-                        : 'bg-surfacevar/60 text-slate-500'
+                        ? 'bg-surfacevar text-slate-100 hover:bg-slate-600'
+                        : 'bg-surfacevar/50 text-slate-500'
                     }`}
                   >
                     <Save className="h-3.5 w-3.5" />
-                    {saving ? 'Сохранение...' : 'Сохранить'}
+                    {saving ? '...' : 'Сохранить'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void triggerSave(true)}
+                    title="Сохранить и перейти к следующей строке (Ctrl+Enter)"
+                    className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold transition-all active:scale-[0.98] ${
+                      isDirty
+                        ? 'bg-skyaccent text-slate-950 shadow-sm shadow-skyaccent/20 hover:bg-sky-300'
+                        : 'border border-outline bg-surfacelow text-slate-300 hover:border-skyaccent/60 hover:text-skyaccent'
+                    }`}
+                  >
+                    <span>Далее</span>
+                    <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>

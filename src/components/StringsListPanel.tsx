@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckSquare, Search, Square, X } from 'lucide-react';
+import { ArrowDownWideNarrow, CheckSquare, Search, SkipForward, Square, X } from 'lucide-react';
 import type { MergedLocalizationEntry, StringFilterMode } from '../types/models';
 
 export type SearchFieldScope = 'all' | 'key' | 'original' | 'translation' | 'line';
+export type ListSortMode = 'file_order' | 'priority';
 
 interface StringsListPanelProps {
   title: string;
@@ -13,6 +14,8 @@ interface StringsListPanelProps {
   onChangeSearchQuery: (q: string) => void;
   searchScope: SearchFieldScope;
   onChangeSearchScope: (scope: SearchFieldScope) => void;
+  sortMode: ListSortMode;
+  onToggleSortMode: () => void;
   filterMode: StringFilterMode;
   onChangeFilterMode: (mode: StringFilterMode) => void;
   onlyMyDrafts: boolean;
@@ -24,6 +27,7 @@ interface StringsListPanelProps {
   onToggleMultiSelectMode: () => void;
   selectedIds: Set<string>;
   onSelectEntry: (entry: MergedLocalizationEntry) => void;
+  onJumpNextUntranslated: () => void;
   onToggleSelect: (compositeId: string, shiftKey: boolean) => void;
   onSelectAllFiltered: () => void;
 }
@@ -60,6 +64,22 @@ function statusTooltip(entry: MergedLocalizationEntry): string {
   return 'Не переведено';
 }
 
+function renderHighlightedPreview(text: string, rawQuery: string): React.ReactNode {
+  const q = rawQuery.trim();
+  if (!q || q.startsWith('#') || q.length < 2) return text;
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return text;
+  return (
+    <>
+      {text.slice(0, idx)}
+      <mark className="rounded bg-skyaccent/30 px-0.5 text-sky-100">
+        {text.slice(idx, idx + q.length)}
+      </mark>
+      {text.slice(idx + q.length)}
+    </>
+  );
+}
+
 export const StringsListPanel: React.FC<StringsListPanelProps> = ({
   title,
   entries,
@@ -69,6 +89,8 @@ export const StringsListPanel: React.FC<StringsListPanelProps> = ({
   onChangeSearchQuery,
   searchScope,
   onChangeSearchScope,
+  sortMode,
+  onToggleSortMode,
   filterMode,
   onChangeFilterMode,
   onlyMyDrafts,
@@ -80,6 +102,7 @@ export const StringsListPanel: React.FC<StringsListPanelProps> = ({
   onToggleMultiSelectMode,
   selectedIds,
   onSelectEntry,
+  onJumpNextUntranslated,
   onToggleSelect,
   onSelectAllFiltered,
 }) => {
@@ -87,15 +110,13 @@ export const StringsListPanel: React.FC<StringsListPanelProps> = ({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
-  // Reset visible window when filter/search changes significantly
   useEffect(() => {
     setVisibleLimit(CHUNK_SIZE);
     if (scrollRef.current) {
       scrollRef.current.scrollTop = 0;
     }
-  }, [searchQuery, searchScope, filterMode, onlyMyDrafts, title]);
+  }, [searchQuery, searchScope, sortMode, filterMode, onlyMyDrafts, title]);
 
-  // Ensure active entry is within the rendered window & scroll softly into view
   useEffect(() => {
     if (!activeCompositeId) return;
     const idx = entries.findIndex((e) => e.compositeId === activeCompositeId);
@@ -139,14 +160,39 @@ export const StringsListPanel: React.FC<StringsListPanelProps> = ({
   ];
 
   return (
-    <aside className="flex h-full w-72 shrink-0 flex-col border-l border-outline bg-surfacelow lg:w-80 xl:w-[360px]">
+    <aside className="flex h-full w-72 shrink-0 flex-col border-l border-outline bg-surfacelow lg:w-80 xl:w-[368px]">
       {/* Header (Screenshot 3 inspired) */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-outline px-3">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-1.5 border-b border-outline px-3">
         <span className="truncate text-[11px] font-bold uppercase tracking-wider text-slate-300">
           {title} ({entries.length}
           {entries.length !== totalInScope ? ` / ${totalInScope}` : ''})
         </span>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onJumpNextUntranslated}
+            title="Перейти к следующей непереведённой строке"
+            className="rounded-md p-1 text-slate-400 transition-colors hover:bg-surface hover:text-skyaccent"
+          >
+            <SkipForward className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onToggleSortMode}
+            title={
+              sortMode === 'file_order'
+                ? 'Порядок файла (#1..N) — нажмите, чтобы поднять строки на редактуре'
+                : 'Сначала редактура — нажмите, чтобы вернуть порядок файла (#1..N)'
+            }
+            className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[10px] font-semibold transition-colors ${
+              sortMode === 'priority'
+                ? 'bg-ambercontainer/70 text-ambertext'
+                : 'text-slate-400 hover:bg-surface hover:text-slate-200'
+            }`}
+          >
+            <ArrowDownWideNarrow className="h-3 w-3" />
+            <span>{sortMode === 'file_order' ? '1→N' : 'Ред.'}</span>
+          </button>
           {multiSelectMode && entries.length > 0 && (
             <button
               type="button"
@@ -276,7 +322,7 @@ export const StringsListPanel: React.FC<StringsListPanelProps> = ({
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto divide-y divide-outline/35"
+        className="flex-1 divide-y divide-outline/35 overflow-y-auto"
       >
         {entries.length === 0 ? (
           <div className="px-4 py-12 text-center text-xs text-slate-500">
@@ -316,7 +362,7 @@ export const StringsListPanel: React.FC<StringsListPanelProps> = ({
                   }}
                   className={`flex cursor-pointer items-center gap-2 px-3 py-2 text-left transition-colors ${
                     isActive
-                      ? 'border-l-2 border-l-skyaccent bg-skycontainer/40 text-white'
+                      ? 'border-l-2 border-l-skyaccent bg-skycontainer/45 text-white'
                       : isSelected
                         ? 'border-l-2 border-l-violet-400 bg-violet-950/35 text-slate-100'
                         : 'border-l-2 border-l-transparent hover:bg-surface/65'
@@ -350,7 +396,7 @@ export const StringsListPanel: React.FC<StringsListPanelProps> = ({
                     }`}
                     title={`${entry.key}\n${displayText}`}
                   >
-                    {displayText}
+                    {renderHighlightedPreview(displayText, searchQuery)}
                   </span>
 
                   {entry.lineNumber > 0 && (
