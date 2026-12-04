@@ -553,6 +553,7 @@ export interface MergedLocalizationEntry {
   lastEditorUserId: string;
   lastEditorNickname: string;
   lastEditorColorHex: string;
+  lastEditedAtMillis: number;
   lineNumber: number;
   approved: boolean;
   technical: boolean;

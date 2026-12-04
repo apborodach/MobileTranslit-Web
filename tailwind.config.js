@@ -42,6 +42,10 @@ export default {
           '0%': { opacity: '0', transform: 'scale(0.965) translateY(8px)' },
           '100%': { opacity: '1', transform: 'scale(1) translateY(0)' },
         },
+        slideInLeft: {
+          '0%': { opacity: '0', transform: 'translateX(-18px)' },
+          '100%': { opacity: '1', transform: 'translateX(0)' },
+        },
         slideInRight: {
           '0%': { opacity: '0', transform: 'translateX(20px)' },
           '100%': { opacity: '1', transform: 'translateX(0)' },
@@ -55,6 +59,7 @@ export default {
         'fade-in': 'fadeIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both',
         'fade-up': 'fadeUp 220ms cubic-bezier(0.16, 1, 0.3, 1) both',
         'modal-pop': 'modalPop 220ms cubic-bezier(0.16, 1, 0.3, 1) both',
+        'slide-in-left': 'slideInLeft 210ms cubic-bezier(0.16, 1, 0.3, 1) both',
         'slide-in-right': 'slideInRight 220ms cubic-bezier(0.16, 1, 0.3, 1) both',
         'toast-in': 'toastIn 240ms cubic-bezier(0.16, 1, 0.3, 1) both',
       },

@@ -16,7 +16,7 @@ const AppRoutes: React.FC = () => {
   const { firebaseReady, authLoading, currentUser } = useWorkspace();
   const [gitSyncOpen, setGitSyncOpen] = useState(false);
   const [fileManagerOpen, setFileManagerOpen] = useState(false);
-  const [glossaryOpen, setGlossaryOpen] = useState(true);
+  const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [bulkReplaceOpen, setBulkReplaceOpen] = useState(false);
 
   if (!firebaseReady) {
@@ -51,6 +51,8 @@ const AppRoutes: React.FC = () => {
                 setGlossaryOpen={setGlossaryOpen}
                 bulkReplaceOpen={bulkReplaceOpen}
                 setBulkReplaceOpen={setBulkReplaceOpen}
+                onOpenGitSync={() => setGitSyncOpen(true)}
+                onOpenFileManager={() => setFileManagerOpen(true)}
               />
             }
           />

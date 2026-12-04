@@ -252,6 +252,11 @@ export function computeWorkspaceStage1(params: {
         lastEditorUserId: pending?.editorUserId || latest?.editorUserId || '',
         lastEditorNickname: pending?.editorNickname || latest?.editorNickname || '',
         lastEditorColorHex: pending?.editorColorHex || latest?.editorColorHex || '#38BDF8',
+        lastEditedAtMillis:
+          getTimestampMillis(pending?.updatedAt) ||
+          getTimestampMillis(latest?.updatedAt) ||
+          getTimestampMillis(meta?.updatedAt) ||
+          0,
         lineNumber: idx + 1,
         approved,
         technical: isTechnical,

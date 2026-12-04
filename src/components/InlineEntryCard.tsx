@@ -115,11 +115,7 @@ export const InlineEntryCard: React.FC<InlineEntryCardProps> = React.memo(
         await onToggleTechnical(entry);
       } else if (e.altKey && (e.key.toLowerCase() === 'e' || e.code === 'KeyE')) {
         e.preventDefault();
-        if (entry.needsEdit && !editingNeedsEdit) {
-          await onSetNeedsEdit(entry, false, '');
-        } else {
-          setEditingNeedsEdit((v) => !v);
-        }
+        setEditingNeedsEdit((v) => !v);
       }
     };
 

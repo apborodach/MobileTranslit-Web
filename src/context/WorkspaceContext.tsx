@@ -710,15 +710,40 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const applyBatchApproved = useCallback(
     async (entries: VirtualFolderEntryRef[], approved: boolean) => {
       if (!activeRepo || !currentUser || entries.length === 0) return;
-      await teamRepo.setBatchStringsApproved(activeRepo.id, entries, approved, currentUser);
-      pushToast({
-        title: approved
-          ? `Утверждено строк: ${entries.length}`
-          : `Снято утверждение: ${entries.length}`,
-        variant: 'success',
-      });
+      let eligible = entries;
+      let skippedNeedsEdit = 0;
+      if (approved) {
+        eligible = entries.filter((ref) => {
+          const item = stage1.entriesByCompositeId.get(`${ref.fileName}::${ref.entryKey}`);
+          if (item?.needsEdit) {
+            skippedNeedsEdit++;
+            return false;
+          }
+          return true;
+        });
+      }
+      if (eligible.length > 0) {
+        await teamRepo.setBatchStringsApproved(activeRepo.id, eligible, approved, currentUser);
+      }
+      if (approved && skippedNeedsEdit > 0) {
+        pushToast({
+          title:
+            eligible.length > 0
+              ? `Утверждено строк: ${eligible.length}`
+              : 'Утверждение пропущено',
+          description: `Пропущено строк с флагом «На редактуру»: ${skippedNeedsEdit} (флаги сохранены)`,
+          variant: eligible.length > 0 ? 'success' : 'warning',
+        });
+      } else {
+        pushToast({
+          title: approved
+            ? `Утверждено строк: ${eligible.length}`
+            : `Снято утверждение: ${eligible.length}`,
+          variant: 'success',
+        });
+      }
     },
-    [activeRepo, currentUser, pushToast]
+    [activeRepo, currentUser, stage1.entriesByCompositeId, pushToast]
   );
 
   const applyBulkReplace = useCallback(
@@ -908,7 +933,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const setFolderApprovedState = useCallback(
     async (folderId: string, approved: boolean, isVirtual: boolean, virtualFolderId?: string) => {
-      if (!activeRepo) return;
+      if (!activeRepo || !currentUser) return;
       const effectiveFolderId = isVirtual
         ? folderId
         : `${stage1.effectiveActiveFile}::${folderId}`;
@@ -919,8 +944,40 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         isVirtual,
         virtualFolderId,
       });
+
+      const targetEntries: MergedLocalizationEntry[] = isVirtual
+        ? (virtualFolders.find((v) => v.id === virtualFolderId)?.entries ?? [])
+            .map((ref) => stage1.entriesByCompositeId.get(`${ref.fileName}::${ref.entryKey}`))
+            .filter((e): e is MergedLocalizationEntry => Boolean(e))
+        : stage1.allEntriesForActiveFile.filter((e) => e.categoryId === folderId);
+
+      const skippedNeedsEdit = approved ? targetEntries.filter((e) => e.needsEdit).length : 0;
+      const eligibleRefs: VirtualFolderEntryRef[] = (
+        approved ? targetEntries.filter((e) => !e.needsEdit) : targetEntries
+      ).map((e) => ({ fileName: e.fileName, entryKey: e.key }));
+
+      if (eligibleRefs.length > 0) {
+        await teamRepo.setBatchStringsApproved(activeRepo.id, eligibleRefs, approved, currentUser);
+      }
+
+      pushToast({
+        title: approved ? 'Папка утверждена' : 'Утверждение папки снято',
+        description:
+          approved && skippedNeedsEdit > 0
+            ? `Пропущено строк «На редактуру»: ${skippedNeedsEdit} (флаги и комментарии сохранены)`
+            : undefined,
+        variant: 'success',
+      });
     },
-    [activeRepo, stage1.effectiveActiveFile]
+    [
+      activeRepo,
+      currentUser,
+      stage1.effectiveActiveFile,
+      stage1.entriesByCompositeId,
+      stage1.allEntriesForActiveFile,
+      virtualFolders,
+      pushToast,
+    ]
   );
 
   const createNewVirtualFolder = useCallback(
@@ -1217,8 +1274,24 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (fileName: string, approved: boolean) => {
       if (!activeRepo || !currentUser) return;
       await teamRepo.setFileApproved(activeRepo.id, fileName, approved, currentUser);
+      const allFileEntries = stage1.entriesByFile.get(fileName) ?? [];
+      const skippedNeedsEdit = approved ? allFileEntries.filter((e) => e.needsEdit).length : 0;
+      const eligibleRefs: VirtualFolderEntryRef[] = (
+        approved ? allFileEntries.filter((e) => !e.needsEdit) : allFileEntries
+      ).map((e) => ({ fileName: e.fileName, entryKey: e.key }));
+      if (eligibleRefs.length > 0) {
+        await teamRepo.setBatchStringsApproved(activeRepo.id, eligibleRefs, approved, currentUser);
+      }
+      pushToast({
+        title: approved ? 'Файл утверждён' : 'Утверждение файла снято',
+        description:
+          approved && skippedNeedsEdit > 0
+            ? `Пропущено строк «На редактуру»: ${skippedNeedsEdit} (флаги сохранены)`
+            : undefined,
+        variant: 'success',
+      });
     },
-    [activeRepo, currentUser]
+    [activeRepo, currentUser, stage1.entriesByFile, pushToast]
   );
 
   const setFileNeedsEditState = useCallback(

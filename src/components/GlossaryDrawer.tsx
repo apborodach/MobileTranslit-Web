@@ -70,35 +70,45 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
   };
 
   return (
-    <aside className="animate-slide-in-right flex h-full w-80 shrink-0 flex-col border-l border-outline bg-surfacelow xl:w-96">
-      <div className="flex items-center justify-between border-b border-outline px-4 py-3">
-        <div className="flex items-center gap-2">
-          <BookOpen className="h-4 w-4 text-skyaccent" />
-          <h2 className="font-display text-sm font-bold text-slate-100">
-            Глоссарий ({glossaryTerms.length})
-          </h2>
-        </div>
-        <div className="flex items-center gap-1">
-          {canEdit && (
+    <div
+      className="fixed inset-0 z-40 flex"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onClose();
+      }}
+    >
+      <div
+        className="animate-fade-in fixed inset-0 bg-slate-950/55 backdrop-blur-[1px]"
+        onClick={onClose}
+      />
+      <aside className="animate-slide-in-left relative z-10 ml-12 flex h-full w-80 max-w-[85vw] flex-col border-r border-outline bg-surfacelow shadow-2xl shadow-slate-950/70 sm:w-96">
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-outline px-4">
+          <div className="flex items-center gap-2">
+            <BookOpen className="h-4 w-4 text-skyaccent" />
+            <h2 className="font-display text-sm font-bold text-slate-100">
+              Глоссарий ({glossaryTerms.length})
+            </h2>
+          </div>
+          <div className="flex items-center gap-1">
+            {canEdit && (
+              <button
+                type="button"
+                onClick={startCreate}
+                className="inline-flex items-center gap-1 rounded-lg bg-skyaccent px-2.5 py-1 text-xs font-bold text-slate-950 transition-all duration-200 hover:bg-sky-300 active:scale-[0.97]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Термин
+              </button>
+            )}
             <button
               type="button"
-              onClick={startCreate}
-              className="inline-flex items-center gap-1 rounded-lg bg-skyaccent px-2.5 py-1 text-xs font-bold text-slate-950 transition-all duration-200 hover:bg-sky-300 active:scale-[0.97]"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-surface hover:text-slate-100"
+              aria-label="Скрыть глоссарий"
             >
-              <Plus className="h-3.5 w-3.5" />
-              Термин
+              <X className="h-4 w-4" />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-surface hover:text-slate-100"
-            aria-label="Скрыть глоссарий"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          </div>
         </div>
-      </div>
 
       {/* Search */}
       <div className="border-b border-outline/70 p-3">
@@ -223,5 +233,6 @@ export const GlossaryDrawer: React.FC<GlossaryDrawerProps> = ({
         )}
       </div>
     </aside>
+    </div>
   );
 };

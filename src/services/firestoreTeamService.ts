@@ -786,10 +786,7 @@ export async function setBatchStringsApproved(
         updatedByNickname: actor.nickname.slice(0, 64),
         updatedAt: serverTimestamp(),
       };
-      if (approved) {
-        payload.needsEdit = false;
-        payload.needsEditComment = '';
-      }
+      // Intentionally never clear needsEdit / needsEditComment during batch approval
       batch.set(doc(db, 'stringMetadata', docId), payload, { merge: true });
     }
     await batch.commit();
