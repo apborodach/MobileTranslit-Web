@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertCircle,
+  AlertTriangle,
   BookOpen,
   CheckCircle2,
   FileText,
@@ -12,6 +14,7 @@ import {
   MessageSquarePlus,
   RefreshCw,
   Replace,
+  Settings,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -112,6 +115,9 @@ export const EditorPage: React.FC<EditorPageProps> = ({
 }) => {
   const {
     currentUser,
+    activeRepo,
+    repoLoading,
+    ghFilesMap,
     stage1,
     myPendingEdits,
     teamPendingEdits,
@@ -120,6 +126,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
     virtualFolders,
     isSyncingGitHub,
     gitHubError,
+    gitHubWarning,
     selectedFolderId,
     setSelectedFileName,
     setSelectedFolderId,
@@ -134,6 +141,10 @@ export const EditorPage: React.FC<EditorPageProps> = ({
     revertSinglePendingEdit,
     applyBatchApproved,
   } = useWorkspace();
+
+  const activeFileWarning = stage1.effectiveActiveFile
+    ? ghFilesMap.get(stage1.effectiveActiveFile)?.parseWarning ?? null
+    : null;
 
   const canReview = canReviewAndAssign(currentRole);
 
@@ -648,34 +659,43 @@ export const EditorPage: React.FC<EditorPageProps> = ({
             )}
           </div>
 
-          {/* Center View Mode Switcher: 1 строка | Список */}
-          <div className="flex shrink-0 items-center rounded-lg border border-outline bg-surfacelow p-0.5">
-            <button
-              type="button"
-              onClick={() => handleChangeViewMode('focus')}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                viewMode === 'focus'
-                  ? 'bg-skyaccent text-slate-950'
-                  : 'text-slate-400 hover:text-slate-100'
-              }`}
-              title="Режим одной выбранной строки"
-            >
-              <FileText className="h-3 w-3" />
-              1 строка
-            </button>
-            <button
-              type="button"
-              onClick={() => handleChangeViewMode('list')}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                viewMode === 'list'
-                  ? 'bg-skyaccent text-slate-950'
-                  : 'text-slate-400 hover:text-slate-100'
-              }`}
-              title="Режим списка карточек"
-            >
-              <List className="h-3 w-3" />
-              Список
-            </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {isSyncingGitHub && stage1.allEntriesForActiveFile.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-skycontainer/45 px-2 py-0.5 text-[10.5px] font-medium text-sky-200">
+                <RefreshCw className="h-3 w-3 animate-spin text-skyaccent" />
+                Синхронизация...
+              </span>
+            )}
+
+            {/* Center View Mode Switcher: 1 строка | Список */}
+            <div className="flex shrink-0 items-center rounded-lg border border-outline bg-surfacelow p-0.5">
+              <button
+                type="button"
+                onClick={() => handleChangeViewMode('focus')}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                  viewMode === 'focus'
+                    ? 'bg-skyaccent text-slate-950'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+                title="Режим одной выбранной строки"
+              >
+                <FileText className="h-3 w-3" />
+                1 строка
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeViewMode('list')}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                  viewMode === 'list'
+                    ? 'bg-skyaccent text-slate-950'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+                title="Режим списка карточек"
+              >
+                <List className="h-3 w-3" />
+                Список
+              </button>
+            </div>
           </div>
         </div>
 
@@ -733,8 +753,8 @@ export const EditorPage: React.FC<EditorPageProps> = ({
           </div>
         )}
 
-        {/* GitHub Error Banner */}
-        {gitHubError && (
+        {/* GitHub Error / Warning Banners */}
+        {gitHubError && ghFilesMap.size > 0 && (
           <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-xl border border-coralaccent/50 bg-coralcontainer/30 px-4 py-2 text-xs text-coraltext">
             <span className="flex items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0" />
@@ -743,18 +763,116 @@ export const EditorPage: React.FC<EditorPageProps> = ({
             <button
               type="button"
               onClick={() => void refreshFromGitHub()}
-              className="rounded-lg bg-surface px-2.5 py-1 text-slate-200 hover:bg-surfacevar"
+              className="shrink-0 rounded-lg bg-surface px-2.5 py-1 text-slate-200 hover:bg-surfacevar"
             >
               Повторить
             </button>
           </div>
         )}
 
+        {!gitHubError && (gitHubWarning || activeFileWarning) && (
+          <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-xl border border-amberaccent/45 bg-ambercontainer/25 px-4 py-2 text-xs text-ambertext">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amberaccent" />
+              {activeFileWarning || gitHubWarning}
+            </span>
+            <button
+              type="button"
+              onClick={() => void refreshFromGitHub()}
+              className="shrink-0 rounded-lg bg-surface px-2.5 py-1 text-slate-200 hover:bg-surfacevar"
+            >
+              Обновить
+            </button>
+          </div>
+        )}
+
         {/* Center Content */}
-        {isSyncingGitHub && stage1.allEntriesForActiveFile.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center text-slate-400">
+        {(repoLoading || isSyncingGitHub) && stage1.allEntriesForActiveFile.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center px-4 text-center text-slate-400">
             <RefreshCw className="h-8 w-8 animate-spin text-skyaccent" />
-            <p className="mt-3 text-sm font-medium">Загрузка файлов локализации из GitHub...</p>
+            <p className="mt-3 text-sm font-medium text-slate-200">
+              {repoLoading
+                ? 'Подключение к проекту в Firestore...'
+                : 'Загрузка файлов локализации из GitHub...'}
+            </p>
+            {activeRepo && (
+              <p className="mt-1 font-mono-code text-xs text-slate-500">
+                {activeRepo.owner}/{activeRepo.repo} • {activeRepo.branch} • {activeRepo.langFolder}/
+              </p>
+            )}
+          </div>
+        ) : !repoLoading && !isSyncingGitHub && (!activeRepo || ghFilesMap.size === 0) ? (
+          <div className="flex flex-1 items-center justify-center p-6">
+            <div className="w-full max-w-lg rounded-2xl border border-outline bg-surfacelow/90 p-6 text-center shadow-xl">
+              <div
+                className={`mx-auto flex h-12 w-12 items-center justify-center rounded-2xl ${
+                  gitHubError
+                    ? 'bg-coralcontainer/60 text-coralaccent'
+                    : 'bg-skycontainer/50 text-skyaccent'
+                }`}
+              >
+                {gitHubError ? (
+                  <AlertCircle className="h-6 w-6" />
+                ) : (
+                  <FolderTree className="h-6 w-6" />
+                )}
+              </div>
+
+              <h3 className="mt-4 font-display text-base font-bold text-slate-100">
+                {!activeRepo
+                  ? 'Активный репозиторий не выбран'
+                  : gitHubError
+                    ? 'Не удалось загрузить файлы из GitHub'
+                    : 'В репозитории не найдено файлов локализации'}
+              </h3>
+
+              {activeRepo && (
+                <p className="mt-1.5 font-mono-code text-[11.5px] text-slate-400">
+                  {activeRepo.owner || '—'}/{activeRepo.repo || '—'} • ветка{' '}
+                  {activeRepo.branch || 'main'} • папка {activeRepo.langFolder || 'lang'}/ • токен:{' '}
+                  {activeRepo.githubToken && activeRepo.githubToken !== 'YOUR_GITHUB_TOKEN_HERE'
+                    ? 'задан'
+                    : 'не задан'}
+                </p>
+              )}
+
+              <p className="mt-3 text-xs leading-relaxed text-slate-300">
+                {gitHubError ||
+                  (!activeRepo
+                    ? 'Подключите репозиторий или выберите проект в разделе «Профиль».'
+                    : `Проверьте, что в папке «${activeRepo.langFolder || 'lang'}» есть файлы (.json, .lang, .properties, .csv, .po, .ini, .txt, .xml), либо загрузите новый файл.`)}
+              </p>
+
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                {activeRepo && (
+                  <button
+                    type="button"
+                    onClick={() => void refreshFromGitHub()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-skyaccent px-4 py-2 text-xs font-bold text-slate-950 transition hover:bg-sky-300"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Повторить загрузку из GitHub
+                  </button>
+                )}
+                <Link
+                  to="/profile"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-outline bg-surface px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-skyaccent/60 hover:text-skyaccent"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  Настройки репозитория
+                </Link>
+                {activeRepo && (
+                  <button
+                    type="button"
+                    onClick={onOpenFileManager}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-outline bg-surface px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-skyaccent/60 hover:text-skyaccent"
+                  >
+                    <FileUp className="h-3.5 w-3.5" />
+                    Загрузить файл
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         ) : viewMode === 'focus' ? (
           <FocusedEntryEditor

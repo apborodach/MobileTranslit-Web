@@ -54,6 +54,7 @@ import { useToast } from './ToastContext';
 interface WorkspaceContextValue {
   firebaseReady: boolean;
   authLoading: boolean;
+  repoLoading: boolean;
   currentUser: UserProfile | null;
   activeRepo: RepositoryDoc | null;
   userRepos: RepositoryDoc[];
@@ -66,6 +67,7 @@ interface WorkspaceContextValue {
   ghFilesMap: Map<string, ParsedLocalizationFile>;
   isSyncingGitHub: boolean;
   gitHubError: string | null;
+  gitHubWarning: string | null;
   lastSyncedAt: number | null;
   stage1: Stage1ComputedData;
   myPendingEdits: StringEditDoc[];
@@ -199,6 +201,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     firebaseReady ? authRepo.getSavedSessionUserId() : ''
   );
   const [authLoading, setAuthLoading] = useState<boolean>(() => Boolean(firebaseReady && authRepo.getSavedSessionUserId()));
+  const [repoLoading, setRepoLoading] = useState<boolean>(false);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [activeRepo, setActiveRepo] = useState<RepositoryDoc | null>(null);
   const [userRepos, setUserRepos] = useState<RepositoryDoc[]>([]);
@@ -218,6 +221,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [ghCommits, setGhCommits] = useState<GitCommitTimelineItem[]>([]);
   const [isSyncingGitHub, setIsSyncingGitHub] = useState(false);
   const [gitHubError, setGitHubError] = useState<string | null>(null);
+  const [gitHubWarning, setGitHubWarning] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
   // Editor selection state
@@ -230,6 +234,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // Track seen task IDs to fire real-time notifications only for genuinely NEW tasks
   const seenTaskIdsRef = useRef<Set<string>>(new Set());
   const initialTasksLoadedRef = useRef<boolean>(false);
+  const syncRequestIdRef = useRef<number>(0);
+  const knownLangFileNamesRef = useRef<string[]>([]);
+  const autoRetriedWithLangDocsRef = useRef<string>('');
 
   // 1. Observe current user profile
   useEffect(() => {
@@ -257,7 +264,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return unsub;
   }, [firebaseReady, sessionUserId, pushToast]);
 
-  const activeRepoId = currentUser?.activeRepoId || '';
+  const activeRepoId = currentUser?.activeRepoId || currentUser?.repoIds?.[0] || '';
+
+  // Keep known non-deleted file names in a ref for GitHub API rate-limit fallback
+  useEffect(() => {
+    knownLangFileNamesRef.current = langDocs
+      .filter((d) => !d.deleted && d.fileName.trim().length > 0)
+      .map((d) => d.fileName);
+  }, [langDocs]);
 
   // 2. Fetch user's repository list when repoIds change
   const repoIdsKey = currentUser?.repoIds.join(',') || '';
@@ -282,14 +296,19 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => {
     seenTaskIdsRef.current = new Set();
     initialTasksLoadedRef.current = false;
+    syncRequestIdRef.current += 1;
+    autoRetriedWithLangDocsRef.current = '';
     setGhFilesMap(new Map());
     setGhCommits([]);
     setSelectedFileName('');
     setSelectedFolderId(null);
     setActiveLineRange(null);
     setGitHubError(null);
+    setGitHubWarning(null);
+    setIsSyncingGitHub(false);
 
     if (!firebaseReady || !activeRepoId) {
+      setRepoLoading(false);
       setActiveRepo(null);
       setMembers([]);
       setLangDocs([]);
@@ -302,22 +321,57 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
 
+    setRepoLoading(true);
+    let reportedFirestoreErr = false;
+    const handleFirestoreError = (scope: string) => (err: Error) => {
+      if (scope === 'repo') {
+        setRepoLoading(false);
+        setGitHubError(`Ошибка чтения репозитория из Firestore: ${err.message}`);
+      }
+      if (!reportedFirestoreErr) {
+        reportedFirestoreErr = true;
+        pushToast({
+          title: 'Ошибка Firestore',
+          description: err.message,
+          variant: 'error',
+        });
+      }
+    };
+
     const unsubs = [
-      authRepo.observeRepository(activeRepoId, setActiveRepo),
-      authRepo.observeRepoMembers(activeRepoId, setMembers),
-      teamRepo.observeLangFiles(activeRepoId, setLangDocs),
-      teamRepo.observeStringEdits(activeRepoId, setStringEdits),
-      teamRepo.observeStringMetadata(activeRepoId, setMetadataDocs),
-      teamRepo.observeVirtualFolders(activeRepoId, setVirtualFolders),
-      teamRepo.observeTasks(activeRepoId, setTasks),
-      teamRepo.observeGlossary(activeRepoId, setGlossaryTerms),
-      teamRepo.observeCommitLogs(activeRepoId, setCommitLogs),
+      authRepo.observeRepository(
+        activeRepoId,
+        (repoDoc) => {
+          setActiveRepo(repoDoc);
+          setRepoLoading(false);
+          if (!repoDoc) {
+            setGitHubError('Проект не найден в Firestore. Выберите проект в разделе «Профиль».');
+          }
+        },
+        handleFirestoreError('repo')
+      ),
+      authRepo.observeRepoMembers(activeRepoId, setMembers, handleFirestoreError('members')),
+      teamRepo.observeLangFiles(activeRepoId, setLangDocs, handleFirestoreError('langFiles')),
+      teamRepo.observeStringEdits(activeRepoId, setStringEdits, handleFirestoreError('stringEdits')),
+      teamRepo.observeStringMetadata(
+        activeRepoId,
+        setMetadataDocs,
+        handleFirestoreError('stringMetadata')
+      ),
+      teamRepo.observeVirtualFolders(
+        activeRepoId,
+        setVirtualFolders,
+        handleFirestoreError('virtualFolders')
+      ),
+      teamRepo.observeTasks(activeRepoId, setTasks, handleFirestoreError('tasks')),
+      teamRepo.observeGlossary(activeRepoId, setGlossaryTerms, handleFirestoreError('glossary')),
+      teamRepo.observeCommitLogs(activeRepoId, setCommitLogs, handleFirestoreError('commitLogs')),
     ];
 
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [firebaseReady, activeRepoId]);
+  }, [firebaseReady, activeRepoId, pushToast]);
 
   // 4. Real-time browser & in-app notifications for newly assigned tasks
   useEffect(() => {
@@ -360,31 +414,47 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   // 5. GitHub fetch helper & auto-sync when repository settings load
   const refreshFromGitHub = useCallback(async () => {
+    if (!activeRepo) return;
     const target = ghService.targetFromRepo(activeRepo);
-    if (!target) return;
+    if (!target) {
+      setGitHubError(
+        'Некорректные настройки GitHub-репозитория (не указан owner/repo). Проверьте Профиль → Настройки репозитория.'
+      );
+      return;
+    }
+    const reqId = ++syncRequestIdRef.current;
     setIsSyncingGitHub(true);
     setGitHubError(null);
+    setGitHubWarning(null);
     try {
-      const [files, commits] = await Promise.all([
-        ghService.fetchAllLangFilesFromGitHub(target),
+      const [fetchRes, commits] = await Promise.all([
+        ghService.fetchLangFilesFromGitHubWithDiagnostics(target, {
+          knownFileNames: knownLangFileNamesRef.current,
+        }),
         ghService.fetchRecentCommitsFromGitHub(target).catch(() => []),
       ]);
+      if (reqId !== syncRequestIdRef.current) return;
       const nextMap = new Map<string, ParsedLocalizationFile>();
-      for (const f of files) nextMap.set(f.fileName, f);
+      for (const f of fetchRes.files) nextMap.set(f.fileName, f);
       setGhFilesMap(nextMap);
       setGhCommits(commits);
+      setGitHubWarning(fetchRes.warning);
       setLastSyncedAt(Date.now());
     } catch (e) {
+      if (reqId !== syncRequestIdRef.current) return;
       const msg = e instanceof Error ? e.message : 'Ошибка загрузки файлов из GitHub';
       setGitHubError(msg);
       pushToast({ title: 'Ошибка GitHub', description: msg, variant: 'error' });
     } finally {
-      setIsSyncingGitHub(false);
+      if (reqId === syncRequestIdRef.current) {
+        setIsSyncingGitHub(false);
+      }
     }
   }, [activeRepo, pushToast]);
 
+  const resolvedTarget = useMemo(() => ghService.targetFromRepo(activeRepo), [activeRepo]);
   const repoSyncSignature = activeRepo
-    ? `${activeRepo.id}|${activeRepo.owner}/${activeRepo.repo}|${activeRepo.branch}|${activeRepo.langFolder}|${activeRepo.githubToken ? 'tok' : 'no'}`
+    ? `${activeRepo.id}|${activeRepo.githubRepoUrl}|${resolvedTarget?.owner ?? ''}/${resolvedTarget?.repo ?? ''}|${resolvedTarget?.branch ?? ''}|${resolvedTarget?.langFolder ?? ''}|${activeRepo.githubToken.trim()}`
     : '';
 
   useEffect(() => {
@@ -392,6 +462,23 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     void refreshFromGitHub();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoSyncSignature]);
+
+  // If initial GitHub API listing failed (e.g. 403 rate limit) before Firestore langDocs arrived,
+  // automatically retry once as soon as known file names become available for raw.githubusercontent.com fallback.
+  useEffect(() => {
+    if (
+      !repoSyncSignature ||
+      isSyncingGitHub ||
+      ghFilesMap.size > 0 ||
+      !gitHubError ||
+      langDocs.length === 0
+    ) {
+      return;
+    }
+    if (autoRetriedWithLangDocsRef.current === repoSyncSignature) return;
+    autoRetriedWithLangDocsRef.current = repoSyncSignature;
+    void refreshFromGitHub();
+  }, [repoSyncSignature, isSyncingGitHub, ghFilesMap.size, gitHubError, langDocs.length, refreshFromGitHub]);
 
   // 6. Compute Stage 1 Workspace
   const stage1 = useMemo(
@@ -1403,6 +1490,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const value: WorkspaceContextValue = {
     firebaseReady,
     authLoading,
+    repoLoading,
     currentUser,
     activeRepo,
     userRepos,
@@ -1415,6 +1503,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ghFilesMap,
     isSyncingGitHub,
     gitHubError,
+    gitHubWarning,
     lastSyncedAt,
     stage1,
     myPendingEdits,

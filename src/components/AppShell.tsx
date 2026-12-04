@@ -32,6 +32,8 @@ export const AppShell: React.FC<AppShellProps> = ({
     myPendingEdits,
     myQueuedDeletedFiles,
     isSyncingGitHub,
+    gitHubError,
+    gitHubWarning,
     refreshFromGitHub,
   } = useWorkspace();
   const { unreadTaskAlerts, notificationPermission, requestBrowserNotifications } = useToast();
@@ -123,8 +125,20 @@ export const AppShell: React.FC<AppShellProps> = ({
             type="button"
             disabled={isSyncingGitHub}
             onClick={() => void refreshFromGitHub()}
-            title="Обновить файлы локализации из GitHub"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-outline bg-surface px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-all duration-200 hover:border-skyaccent/60 hover:text-skyaccent active:scale-[0.97] disabled:opacity-50"
+            title={
+              gitHubError
+                ? `Ошибка GitHub: ${gitHubError}`
+                : gitHubWarning
+                  ? `Предупреждение GitHub: ${gitHubWarning}`
+                  : 'Обновить файлы локализации из GitHub'
+            }
+            className={`relative inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-all duration-200 active:scale-[0.97] disabled:opacity-50 ${
+              gitHubError
+                ? 'border-coralaccent/60 bg-coralcontainer/35 text-coraltext hover:border-coralaccent'
+                : gitHubWarning
+                  ? 'border-amberaccent/50 bg-ambercontainer/30 text-ambertext hover:border-amberaccent'
+                  : 'border-outline bg-surface text-slate-200 hover:border-skyaccent/60 hover:text-skyaccent'
+            }`}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isSyncingGitHub ? 'animate-spin text-skyaccent' : ''}`} />
             <span className="hidden md:inline">Обновить</span>
