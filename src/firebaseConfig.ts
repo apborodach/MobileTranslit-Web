@@ -21,13 +21,12 @@ import { getFirestore, type Firestore } from 'firebase/firestore';
  *   доступ к данным контролируется правилами безопасности Firestore (firestore.rules).
  */
 export const firebaseConfig = {
-  apiKey: "AIzaSyBJ_eqwUHmn3q0p9NR9_O0C13Qhp0JKQSA",
-  authDomain: "mobiletranslit.firebaseapp.com",
-  projectId: "mobiletranslit",
-  storageBucket: "mobiletranslit.firebasestorage.app",
-  messagingSenderId: "771358365641",
-  appId: "1:771358365641:web:014cdb65f5740d30017a18",
-  measurementId: "G-20PEW0K4YY"
+  apiKey: 'YOUR_FIREBASE_API_KEY',
+  authDomain: 'YOUR_PROJECT_ID.firebaseapp.com',
+  projectId: 'YOUR_PROJECT_ID',
+  storageBucket: 'YOUR_PROJECT_ID.firebasestorage.app',
+  messagingSenderId: 'YOUR_MESSAGING_SENDER_ID',
+  appId: 'YOUR_FIREBASE_APP_ID',
 };
 
 const LOCAL_OVERRIDE_KEY = 'mobiletranslit_firebase_config_override';

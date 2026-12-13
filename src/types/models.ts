@@ -332,6 +332,33 @@ export interface UserProfile {
   updatedAt?: Timestamp | null;
 }
 
+export const GUIDELINE_CATEGORIES = [
+  'Регистр',
+  'Оформление',
+  'Стиль',
+  'Теги',
+  'Общее',
+] as const;
+
+export type GuidelineCategory = (typeof GUIDELINE_CATEGORIES)[number];
+
+export interface TranslatorGuideline {
+  id: string;
+  title: string;
+  category: string;
+  body: string;
+  doExample: string;
+  dontExample: string;
+  updatedByNickname: string;
+  updatedAtMillis: number;
+}
+
+export interface MemberProjectStats {
+  translatedCount: number;
+  editedCount: number;
+  commitsCount: number;
+}
+
 export interface RepositoryDoc {
   id: string;
   name: string;
@@ -347,6 +374,7 @@ export interface RepositoryDoc {
   categoryRules: CategoryRule[];
   fileTitles: Record<string, string>;
   approvedFolderIds: string[];
+  translatorGuidelines: TranslatorGuideline[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -396,6 +424,8 @@ export interface StringEditDoc {
   editorUserId: string;
   editorNickname: string;
   editorColorHex: string;
+  firstTranslatorUserId: string;
+  firstTranslatorNickname: string;
   status: 'pending' | 'committed';
   commitSha: string;
   createdAt?: Timestamp | null;

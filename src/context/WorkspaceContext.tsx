@@ -26,6 +26,7 @@ import {
   type TaskDoc,
   type TaskTargetType,
   type TaskType,
+  type TranslatorGuideline,
   type UserProfile,
   type UserRole,
   type VirtualFolderDoc,
@@ -65,6 +66,7 @@ interface WorkspaceContextValue {
   currentRole: UserRole;
   members: UserProfile[];
   glossaryTerms: GlossaryTermDoc[];
+  guidelines: TranslatorGuideline[];
   virtualFolders: VirtualFolderDoc[];
   langDocs: LangFileDoc[];
   stringEdits: StringEditDoc[];
@@ -191,7 +193,7 @@ interface WorkspaceContextValue {
     lineEnd?: number;
   }) => Promise<void>;
   removeTask: (taskId: string) => Promise<void>;
-  // Glossary
+  // Glossary & Guidelines
   saveGlossaryTerm: (params: {
     existingId?: string;
     term: string;
@@ -199,6 +201,16 @@ interface WorkspaceContextValue {
     description: string;
   }) => Promise<void>;
   removeGlossaryTerm: (termId: string) => Promise<void>;
+  saveGuideline: (params: {
+    existingId?: string;
+    title: string;
+    category: string;
+    body: string;
+    doExample: string;
+    dontExample: string;
+  }) => Promise<void>;
+  removeGuideline: (guidelineId: string) => Promise<void>;
+  recalculateTeamStats: () => Promise<void>;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -235,7 +247,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
   // Editor selection state
-  const [selectedFileName, setSelectedFileName] = useState('');
+  const [selectedFileNameState, setSelectedFileNameState] = useState('');
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [activeLineRange, setActiveLineRange] = useState<ActiveLineRangeFilter | null>(null);
   const [prefillCommitMessage, setPrefillCommitMessage] = useState('');
@@ -277,6 +289,17 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const activeRepoId = currentUser?.activeRepoId || currentUser?.repoIds?.[0] || '';
 
+  const setSelectedFileName = useCallback(
+    (name: string) => {
+      setSelectedFileNameState(name);
+      if (activeRepoId && name.trim()) {
+        authRepo.saveLastFileForRepo(activeRepoId, name);
+      }
+    },
+    [activeRepoId]
+  );
+  const selectedFileName = selectedFileNameState;
+
   // Keep known non-deleted file names in a ref for GitHub API rate-limit fallback
   useEffect(() => {
     knownLangFileNamesRef.current = langDocs
@@ -312,7 +335,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     stage1EntryCacheRef.current = createWorkspaceEntryCache();
     setGhFilesMap(new Map());
     setGhCommits([]);
-    setSelectedFileName('');
+    setSelectedFileNameState(activeRepoId ? authRepo.getLastFileForRepo(activeRepoId) : '');
     setSelectedFolderId(null);
     setActiveLineRange(null);
     setGitHubError(null);
@@ -520,6 +543,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         virtualFolders,
         tasks,
         commitLogs,
+        members,
         ghFilesMap,
         ghCommits,
         selectedFileName,
@@ -534,12 +558,41 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       virtualFolders,
       tasks,
       commitLogs,
+      members,
       ghFilesMap,
       ghCommits,
       selectedFileName,
       staticBase,
     ]
   );
+
+  // Persist effective active file once project files load so reloading restores the exact same lang file
+  useEffect(() => {
+    if (!activeRepoId || ghFilesMap.size === 0 || !stage1.effectiveActiveFile) return;
+    authRepo.saveLastFileForRepo(activeRepoId, stage1.effectiveActiveFile);
+  }, [activeRepoId, ghFilesMap.size, stage1.effectiveActiveFile]);
+
+  // Auto-reconcile current user's stored stats in Firestore with exact deduplicated per-project stats
+  const lastReconciledSigRef = useRef<string>('');
+  useEffect(() => {
+    if (!activeRepoId || !currentUser || ghFilesMap.size === 0) return;
+    const computed = stage1.memberStatsByUserId.get(currentUser.id);
+    if (!computed) return;
+    if (
+      currentUser.stats.translatedCount === computed.translatedCount &&
+      currentUser.stats.editedCount === computed.editedCount &&
+      currentUser.stats.commitsCount === computed.commitsCount
+    ) {
+      return;
+    }
+    const sig = `${activeRepoId}|${currentUser.id}|${computed.translatedCount}|${computed.editedCount}|${computed.commitsCount}`;
+    if (lastReconciledSigRef.current === sig) return;
+    const timer = window.setTimeout(() => {
+      lastReconciledSigRef.current = sig;
+      void authRepo.setUserStats(currentUser.id, computed).catch(() => {});
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [activeRepoId, currentUser, ghFilesMap.size, stage1.memberStatsByUserId]);
 
   // Auto-sync task progress back to Firestore when live counts diverge
   useEffect(() => {
@@ -720,6 +773,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       const wasEmpty = !entry.currentTranslation.trim();
       const isNowFilled = trimmedNew.trim().length > 0;
+      const existingEdit = stringEdits.find(
+        (e) => e.fileName === entry.fileName && e.entryKey === entry.key
+      );
+      const shouldSetFirstTranslator =
+        !entry.technical &&
+        wasEmpty &&
+        isNowFilled &&
+        (!existingEdit || !existingEdit.firstTranslatorUserId.trim());
 
       await teamRepo.saveStringEdit({
         repoId: activeRepo.id,
@@ -730,19 +791,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         previousValue: entry.gitCommittedValue,
         translatedValue: trimmedNew,
         profile: currentUser,
+        setFirstTranslator: shouldSetFirstTranslator,
       });
 
       // Do NOT auto-clear needsEdit on save — flags are removed only manually or upon approval.
-
-      // Technical strings do NOT increment personal translatedCount!
-      // Fire stat counter in background so saving & advancing stays instant.
-      if (!entry.technical && isNowFilled) {
-        void authRepo
-          .incrementUserStat(currentUser.id, wasEmpty ? 'translatedCount' : 'editedCount', 1)
-          .catch(() => {});
-      }
+      // Stats are computed accurately from deduplicated unique project strings and auto-reconciled.
     },
-    [activeRepo, currentUser]
+    [activeRepo, currentUser, stringEdits]
   );
 
   const toggleTechnical = useCallback(
@@ -903,7 +958,6 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (items: BulkReplaceItem[]) => {
       if (!activeRepo || !currentUser || items.length === 0) return;
       await teamRepo.saveBatchStringEdits(activeRepo.id, items, currentUser);
-      await authRepo.incrementUserStat(currentUser.id, 'editedCount', items.length);
       pushToast({
         title: `Массовая замена применена (${items.length} строк)`,
         description: 'Изменения добавлены в черновики перед коммитом в GitHub.',
@@ -1553,6 +1607,96 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [pushToast]
   );
 
+  const guidelines = useMemo(
+    () => activeRepo?.translatorGuidelines ?? [],
+    [activeRepo?.translatorGuidelines]
+  );
+
+  const saveGuideline = useCallback(
+    async (params: {
+      existingId?: string;
+      title: string;
+      category: string;
+      body: string;
+      doExample: string;
+      dontExample: string;
+    }) => {
+      if (!activeRepo || !currentUser) return;
+      const cleanTitle = params.title.trim();
+      if (!cleanTitle) throw new Error('Укажите заголовок правила');
+      const now = Date.now();
+      const id =
+        params.existingId?.trim() ||
+        `gl_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+      const nextCard: TranslatorGuideline = {
+        id,
+        title: cleanTitle.slice(0, 120),
+        category: (params.category.trim() || 'Общее').slice(0, 40),
+        body: params.body.trim().slice(0, 2000),
+        doExample: params.doExample.trim().slice(0, 500),
+        dontExample: params.dontExample.trim().slice(0, 500),
+        updatedByNickname: currentUser.nickname,
+        updatedAtMillis: now,
+      };
+
+      const existing = activeRepo.translatorGuidelines ?? [];
+      const nextList = params.existingId
+        ? existing.map((g) => (g.id === params.existingId ? nextCard : g))
+        : [...existing, nextCard];
+
+      await teamRepo.updateTranslatorGuidelines(activeRepo.id, nextList);
+      pushToast({
+        title: params.existingId ? 'Правило обновлено' : `Правило «${cleanTitle}» добавлено`,
+        variant: 'success',
+      });
+    },
+    [activeRepo, currentUser, pushToast]
+  );
+
+  const removeGuideline = useCallback(
+    async (guidelineId: string) => {
+      if (!activeRepo) return;
+      const nextList = (activeRepo.translatorGuidelines ?? []).filter((g) => g.id !== guidelineId);
+      await teamRepo.updateTranslatorGuidelines(activeRepo.id, nextList);
+      pushToast({ title: 'Правило удалено из гайдлайнов', variant: 'info' });
+    },
+    [activeRepo, pushToast]
+  );
+
+  const recalculateTeamStats = useCallback(async () => {
+    if (!activeRepo || ghFilesMap.size === 0) {
+      pushToast({
+        title: 'Сначала дождитесь загрузки файлов проекта',
+        variant: 'warning',
+      });
+      return;
+    }
+    let updatedCount = 0;
+    for (const member of members) {
+      const computed = stage1.memberStatsByUserId.get(member.id) ?? {
+        translatedCount: 0,
+        editedCount: 0,
+        commitsCount: 0,
+      };
+      if (
+        member.stats.translatedCount !== computed.translatedCount ||
+        member.stats.editedCount !== computed.editedCount ||
+        member.stats.commitsCount !== computed.commitsCount
+      ) {
+        await authRepo.setUserStats(member.id, computed);
+        updatedCount++;
+      }
+    }
+    pushToast({
+      title:
+        updatedCount > 0
+          ? `Статистика пересчитана (обновлено участников: ${updatedCount})`
+          : 'Статистика команды уже актуальна',
+      variant: 'success',
+    });
+  }, [activeRepo, ghFilesMap.size, members, stage1.memberStatsByUserId, pushToast]);
+
   const value: WorkspaceContextValue = {
     firebaseReady,
     authLoading,
@@ -1563,6 +1707,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     currentRole,
     members,
     glossaryTerms,
+    guidelines,
     virtualFolders,
     langDocs,
     stringEdits,
@@ -1627,6 +1772,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     removeTask,
     saveGlossaryTerm,
     removeGlossaryTerm,
+    saveGuideline,
+    removeGuideline,
+    recalculateTeamStats,
   };
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

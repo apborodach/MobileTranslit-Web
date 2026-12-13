@@ -11,6 +11,7 @@ import {
   List,
   RefreshCw,
   Replace,
+  ScrollText,
   Settings,
   Sparkles,
   X,
@@ -37,7 +38,7 @@ import {
 } from '../components/StringsListPanel';
 import { NavigatorDrawer } from '../components/NavigatorDrawer';
 import { InlineEntryCard } from '../components/InlineEntryCard';
-import { GlossaryDrawer } from '../components/GlossaryDrawer';
+import { GlossaryDrawer, type GlossaryDrawerTab } from '../components/GlossaryDrawer';
 import { BulkReplaceModal } from '../components/BulkReplaceModal';
 import { VirtualFolderBatchModal } from '../components/VirtualFolderBatchModal';
 
@@ -122,6 +123,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
     teamPendingEdits,
     currentRole,
     glossaryTerms,
+    guidelines,
     virtualFolders,
     isSyncingGitHub,
     gitHubError,
@@ -158,6 +160,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
   });
 
   const [navigatorOpen, setNavigatorOpen] = useState(false);
+  const [glossaryDrawerTab, setGlossaryDrawerTab] = useState<GlossaryDrawerTab>('glossary');
   const [activeFilterTags, setActiveFilterTags] = useState<Set<StringFilterTag>>(() => new Set());
   const [filterMatchMode, setFilterMatchMode] = useState<MultiFilterMatchMode>('OR');
   const [searchQuery, setSearchQuery] = useState('');
@@ -574,11 +577,23 @@ export const EditorPage: React.FC<EditorPageProps> = ({
   };
 
   const toggleGlossary = () => {
-    setGlossaryOpen((prev) => {
-      const next = !prev;
-      if (next) setNavigatorOpen(false);
-      return next;
-    });
+    if (glossaryOpen && glossaryDrawerTab === 'glossary') {
+      setGlossaryOpen(false);
+    } else {
+      setGlossaryDrawerTab('glossary');
+      setGlossaryOpen(true);
+      setNavigatorOpen(false);
+    }
+  };
+
+  const toggleGuidelines = () => {
+    if (glossaryOpen && glossaryDrawerTab === 'guidelines') {
+      setGlossaryOpen(false);
+    } else {
+      setGlossaryDrawerTab('guidelines');
+      setGlossaryOpen(true);
+      setNavigatorOpen(false);
+    }
   };
 
   return (
@@ -610,15 +625,33 @@ export const EditorPage: React.FC<EditorPageProps> = ({
             onClick={toggleGlossary}
             title={`Глоссарий (${glossaryTerms.length})`}
             className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
-              glossaryOpen
+              glossaryOpen && glossaryDrawerTab === 'glossary'
                 ? 'bg-skyaccent text-slate-950 shadow-sm shadow-skyaccent/30'
                 : 'text-slate-400 hover:bg-surface hover:text-slate-100'
             }`}
           >
             <BookOpen className="h-[18px] w-[18px]" />
-            {glossaryTerms.length > 0 && !glossaryOpen && (
+            {glossaryTerms.length > 0 && !(glossaryOpen && glossaryDrawerTab === 'glossary') && (
               <span className="absolute -right-0.5 -top-0.5 rounded-full bg-surfacevar px-1 font-mono-code text-[9px] font-bold text-sky-300">
                 {glossaryTerms.length > 99 ? '99+' : glossaryTerms.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleGuidelines}
+            title={`Гайдлайны переводчика (${guidelines.length})`}
+            className={`relative flex h-9 w-9 items-center justify-center rounded-xl transition-all ${
+              glossaryOpen && glossaryDrawerTab === 'guidelines'
+                ? 'bg-skyaccent text-slate-950 shadow-sm shadow-skyaccent/30'
+                : 'text-slate-400 hover:bg-surface hover:text-slate-100'
+            }`}
+          >
+            <ScrollText className="h-[18px] w-[18px]" />
+            {guidelines.length > 0 && !(glossaryOpen && glossaryDrawerTab === 'guidelines') && (
+              <span className="absolute -right-0.5 -top-0.5 rounded-full bg-surfacevar px-1 font-mono-code text-[9px] font-bold text-emerald-300">
+                {guidelines.length > 99 ? '99+' : guidelines.length}
               </span>
             )}
           </button>
@@ -1006,6 +1039,7 @@ export const EditorPage: React.FC<EditorPageProps> = ({
 
       <GlossaryDrawer
         open={glossaryOpen}
+        initialTab={glossaryDrawerTab}
         onClose={() => setGlossaryOpen(false)}
         onInsertIntoActive={handleInsertGlossaryIntoActive}
       />

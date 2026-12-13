@@ -27,6 +27,8 @@ export const ProfilePage: React.FC = () => {
     activeRepo,
     userRepos,
     currentRole,
+    ghFilesMap,
+    stage1,
     saveProfile,
     switchRepo,
     joinRepoByUrl,
@@ -132,24 +134,34 @@ export const ProfilePage: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <div className="rounded-xl border border-outline bg-surfacelow px-4 py-2.5 text-center">
-              <p className="font-mono-code text-lg font-bold text-skyaccent">
-                {currentUser.stats.translatedCount}
-              </p>
-              <p className="text-[11px] text-slate-400">Переводов</p>
-            </div>
-            <div className="rounded-xl border border-outline bg-surfacelow px-4 py-2.5 text-center">
-              <p className="font-mono-code text-lg font-bold text-emeraldaccent">
-                {currentUser.stats.editedCount}
-              </p>
-              <p className="text-[11px] text-slate-400">Правок</p>
-            </div>
-            <div className="rounded-xl border border-outline bg-surfacelow px-4 py-2.5 text-center">
-              <p className="font-mono-code text-lg font-bold text-amberaccent">
-                {currentUser.stats.commitsCount}
-              </p>
-              <p className="text-[11px] text-slate-400">Коммитов</p>
-            </div>
+            {(() => {
+              const displayStats =
+                ghFilesMap.size > 0
+                  ? (stage1.memberStatsByUserId.get(currentUser.id) ?? currentUser.stats)
+                  : currentUser.stats;
+              return (
+                <>
+                  <div className="rounded-xl border border-outline bg-surfacelow px-4 py-2.5 text-center">
+                    <p className="font-mono-code text-lg font-bold text-skyaccent">
+                      {displayStats.translatedCount}
+                    </p>
+                    <p className="text-[11px] text-slate-400">Переводов</p>
+                  </div>
+                  <div className="rounded-xl border border-outline bg-surfacelow px-4 py-2.5 text-center">
+                    <p className="font-mono-code text-lg font-bold text-emeraldaccent">
+                      {displayStats.editedCount}
+                    </p>
+                    <p className="text-[11px] text-slate-400">Правок</p>
+                  </div>
+                  <div className="rounded-xl border border-outline bg-surfacelow px-4 py-2.5 text-center">
+                    <p className="font-mono-code text-lg font-bold text-amberaccent">
+                      {displayStats.commitsCount}
+                    </p>
+                    <p className="text-[11px] text-slate-400">Коммитов</p>
+                  </div>
+                </>
+              );
+            })()}
             <button
               type="button"
               onClick={logout}

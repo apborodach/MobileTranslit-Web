@@ -19,8 +19,10 @@ import {
   DEFAULT_BRANCH,
   DEFAULT_UNIVERSAL_CATEGORY_RULES,
   type RepositoryDoc,
+  type TranslatorGuideline,
   type UserProfile,
   type UserRole,
+  type UserStats,
   getUserRoleForRepo,
   normalizeLangFolder,
   normalizeRole,
@@ -29,6 +31,7 @@ import {
 import { buildRepoDocId, sha256Hex } from '../utils/crypto';
 
 const SESSION_USER_ID_KEY = 'mobiletranslit_session_user_id';
+const LAST_FILE_BY_REPO_KEY = 'mt_last_file_by_repo';
 
 export function getSavedSessionUserId(): string {
   try {
@@ -42,6 +45,30 @@ export function saveSessionUserId(userId: string): void {
   try {
     if (userId) localStorage.setItem(SESSION_USER_ID_KEY, userId);
     else localStorage.removeItem(SESSION_USER_ID_KEY);
+  } catch {
+    // Ignore storage errors in private mode
+  }
+}
+
+export function getLastFileForRepo(repoId: string): string {
+  if (!repoId) return '';
+  try {
+    const raw = localStorage.getItem(LAST_FILE_BY_REPO_KEY);
+    if (!raw) return '';
+    const map = JSON.parse(raw) as Record<string, unknown>;
+    return typeof map[repoId] === 'string' ? map[repoId] : '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveLastFileForRepo(repoId: string, fileName: string): void {
+  if (!repoId || !fileName.trim()) return;
+  try {
+    const raw = localStorage.getItem(LAST_FILE_BY_REPO_KEY);
+    const map: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    map[repoId] = fileName.trim();
+    localStorage.setItem(LAST_FILE_BY_REPO_KEY, JSON.stringify(map));
   } catch {
     // Ignore storage errors in private mode
   }
@@ -99,6 +126,21 @@ function mapRepoDoc(docId: string, data: Record<string, unknown>): RepositoryDoc
     if (k && typeof v === 'string' && v.trim()) fileTitles[k] = v;
   }
 
+  const rawGuidelines = Array.isArray(data.translatorGuidelines) ? data.translatorGuidelines : [];
+  const translatorGuidelines: TranslatorGuideline[] = rawGuidelines
+    .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object'))
+    .map((g) => ({
+      id: String(g.id || '').trim(),
+      title: String(g.title || '').trim(),
+      category: String(g.category || 'Общее').trim() || 'Общее',
+      body: String(g.body || '').trim(),
+      doExample: String(g.doExample || '').trim(),
+      dontExample: String(g.dontExample || '').trim(),
+      updatedByNickname: String(g.updatedByNickname || '').trim(),
+      updatedAtMillis: Number(g.updatedAtMillis || 0),
+    }))
+    .filter((g) => g.id.length > 0 && g.title.length > 0);
+
   return {
     id: docId,
     name: String(data.name || ''),
@@ -116,6 +158,7 @@ function mapRepoDoc(docId: string, data: Record<string, unknown>): RepositoryDoc
     approvedFolderIds: Array.isArray(data.approvedFolderIds)
       ? data.approvedFolderIds.map(String)
       : [],
+    translatorGuidelines,
     createdAt: (data.createdAt as RepositoryDoc['createdAt']) ?? null,
     updatedAt: (data.updatedAt as RepositoryDoc['updatedAt']) ?? null,
   };
@@ -222,6 +265,7 @@ export async function registerAdminWithRepository(params: {
     categoryRules: DEFAULT_UNIVERSAL_CATEGORY_RULES,
     fileTitles: {},
     approvedFolderIds: [],
+    translatorGuidelines: [],
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -411,6 +455,7 @@ export async function connectNewRepoForUser(params: {
     categoryRules: DEFAULT_UNIVERSAL_CATEGORY_RULES,
     fileTitles: {},
     approvedFolderIds: [],
+    translatorGuidelines: [],
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -524,6 +569,19 @@ export async function incrementUserStat(
   const db = getDb();
   await updateDoc(doc(db, 'users', userId), {
     [`stats.${statField}`]: increment(delta),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function setUserStats(userId: string, stats: UserStats): Promise<void> {
+  if (!userId) return;
+  const db = getDb();
+  await updateDoc(doc(db, 'users', userId), {
+    stats: {
+      translatedCount: Math.max(0, Math.floor(stats.translatedCount)),
+      editedCount: Math.max(0, Math.floor(stats.editedCount)),
+      commitsCount: Math.max(0, Math.floor(stats.commitsCount)),
+    },
     updatedAt: serverTimestamp(),
   });
 }

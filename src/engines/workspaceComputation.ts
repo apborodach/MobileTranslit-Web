@@ -7,6 +7,7 @@ import {
   type FolderCluster,
   type GitCommitTimelineItem,
   type LangFileDoc,
+  type MemberProjectStats,
   type MergedLocalizationEntry,
   type MultiFilterMatchMode,
   type ParsedLocalizationFile,
@@ -19,6 +20,7 @@ import {
   type TaskDoc,
   type TaskProgressUi,
   type TextRange,
+  type UserProfile,
   type VirtualFolderDoc,
   getEffectiveCategoryRules,
   getPrefixTokens,
@@ -103,6 +105,7 @@ export interface Stage1ComputedData {
   queuedDeletedFiles: LangFileDoc[];
   taskProgressList: TaskProgressUi[];
   commitTimeline: GitCommitTimelineItem[];
+  memberStatsByUserId: Map<string, MemberProjectStats>;
 }
 
 export function folderApprovalKey(fileName: string, categoryId: string): string {
@@ -318,6 +321,7 @@ export function computeWorkspaceStage1(params: {
   virtualFolders: VirtualFolderDoc[];
   tasks: TaskDoc[];
   commitLogs: CommitLogDoc[];
+  members?: UserProfile[];
   ghFilesMap: Map<string, ParsedLocalizationFile>;
   ghCommits: GitCommitTimelineItem[];
   selectedFileName: string;
@@ -332,6 +336,7 @@ export function computeWorkspaceStage1(params: {
     virtualFolders,
     tasks,
     commitLogs,
+    members = [],
     ghFilesMap,
     ghCommits,
     selectedFileName,
@@ -708,6 +713,12 @@ export function computeWorkspaceStage1(params: {
 
   const queuedDeletedFiles = langDocs.filter((d) => d.deleted);
   const commitTimeline = mergeCommitTimeline(commitLogs, ghCommits);
+  const memberStatsByUserId = computeAccurateProjectStats({
+    members,
+    entriesByFile,
+    latestEditByComposite,
+    commitLogs,
+  });
 
   return {
     effectiveActiveFile,
@@ -726,7 +737,101 @@ export function computeWorkspaceStage1(params: {
     queuedDeletedFiles,
     taskProgressList,
     commitTimeline,
+    memberStatsByUserId,
   };
+}
+
+export function computeAccurateProjectStats(params: {
+  members: UserProfile[];
+  entriesByFile: Map<string, MergedLocalizationEntry[]>;
+  latestEditByComposite: Map<string, StringEditDoc>;
+  commitLogs: CommitLogDoc[];
+}): Map<string, MemberProjectStats> {
+  const { members, entriesByFile, latestEditByComposite, commitLogs } = params;
+  const memberIds = new Set<string>();
+  const memberIdByNickLower = new Map<string, string>();
+  const acc = new Map<string, { translated: number; edited: number; commits: number }>();
+
+  for (const m of members) {
+    if (!m.id) continue;
+    memberIds.add(m.id);
+    const nickLower = m.nickname.trim().toLowerCase();
+    if (nickLower) memberIdByNickLower.set(nickLower, m.id);
+    acc.set(m.id, { translated: 0, edited: 0, commits: 0 });
+  }
+
+  const resolveUserId = (rawId: string, rawNickname: string): string | null => {
+    const cleanId = rawId.trim();
+    if (cleanId && memberIds.has(cleanId)) return cleanId;
+    const cleanNick = rawNickname.trim().toLowerCase();
+    if (cleanNick) {
+      const mapped = memberIdByNickLower.get(cleanNick);
+      if (mapped) return mapped;
+    }
+    if (cleanId) return cleanId;
+    return null;
+  };
+
+  const bump = (uid: string, field: 'translated' | 'edited' | 'commits') => {
+    let bucket = acc.get(uid);
+    if (!bucket) {
+      bucket = { translated: 0, edited: 0, commits: 0 };
+      acc.set(uid, bucket);
+    }
+    bucket[field] += 1;
+  };
+
+  // Deduplicated count across all active non-deleted files:
+  // each unique non-technical translated (fileName, entryKey) is counted at most once.
+  for (const fileEntries of entriesByFile.values()) {
+    for (let i = 0; i < fileEntries.length; i++) {
+      const entry = fileEntries[i];
+      if (entry.technical) continue;
+      if (!entry.currentTranslation.trim()) continue;
+
+      const edit = latestEditByComposite.get(entry.compositeId);
+      if (!edit) continue;
+
+      const firstId = edit.firstTranslatorUserId.trim();
+      const firstNick = edit.firstTranslatorNickname.trim();
+      const translatorId = resolveUserId(
+        firstId || edit.editorUserId,
+        firstNick || edit.editorNickname
+      );
+      if (translatorId) {
+        bump(translatorId, 'translated');
+      }
+
+      const editorId = resolveUserId(edit.editorUserId, edit.editorNickname);
+      if (editorId) {
+        const isDistinctFollowupEdit = firstId
+          ? editorId !== translatorId
+          : edit.previousValue.trim().length > 0 &&
+            edit.translatedValue.trim().length > 0 &&
+            edit.translatedValue !== edit.previousValue;
+        if (isDistinctFollowupEdit) {
+          bump(editorId, 'edited');
+        }
+      }
+    }
+  }
+
+  for (const log of commitLogs) {
+    const committerId = resolveUserId(log.createdById, log.authorNicknames[0] || '');
+    if (committerId) {
+      bump(committerId, 'commits');
+    }
+  }
+
+  const result = new Map<string, MemberProjectStats>();
+  for (const [uid, counts] of acc.entries()) {
+    result.set(uid, {
+      translatedCount: counts.translated,
+      editedCount: counts.edited,
+      commitsCount: counts.commits,
+    });
+  }
+  return result;
 }
 
 export function sliceEntriesByLineRange(

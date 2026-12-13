@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Plus,
+  RefreshCw,
   Shield,
   Trash2,
   Users,
@@ -35,11 +36,13 @@ export const TeamPage: React.FC = () => {
     activeRepo,
     currentRole,
     members,
+    ghFilesMap,
     stage1,
     virtualFolders,
     changeMemberRole,
     assignTask,
     removeTask,
+    recalculateTeamStats,
     setSelectedFileName,
     setSelectedFolderId,
     setActiveLineRange,
@@ -62,6 +65,7 @@ export const TeamPage: React.FC = () => {
   const [lineEndInput, setLineEndInput] = useState('');
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
+  const [recalcBusy, setRecalcBusy] = useState(false);
 
   useEffect(() => {
     clearUnreadTaskAlerts();
@@ -554,22 +558,43 @@ export const TeamPage: React.FC = () => {
           {/* Right: Team Roster & Roles */}
           <div className="lg:col-span-5">
             <div className="rounded-2xl border border-outline bg-surface p-5 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Users className="h-5 w-5 text-skyaccent" />
                   <h2 className="font-display text-base font-bold text-slate-50">
                     Команда проекта ({members.length})
                   </h2>
                 </div>
-                <span className="font-mono-code text-[11px] text-slate-400">
-                  {activeRepo?.owner}/{activeRepo?.repo}
-                </span>
+                <div className="flex items-center gap-2">
+                  {canManage && (
+                    <button
+                      type="button"
+                      disabled={recalcBusy || ghFilesMap.size === 0}
+                      onClick={() => {
+                        setRecalcBusy(true);
+                        void recalculateTeamStats().finally(() => setRecalcBusy(false));
+                      }}
+                      title="Пересчитать и сохранить точную статистику участников по уникальным строкам проекта"
+                      className="inline-flex items-center gap-1 rounded-lg border border-outline bg-surfacelow px-2.5 py-1 text-[11px] font-semibold text-sky-300 transition hover:border-skyaccent/60 hover:bg-surfacevar disabled:opacity-40"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${recalcBusy ? 'animate-spin' : ''}`} />
+                      Пересчитать
+                    </button>
+                  )}
+                  <span className="font-mono-code text-[11px] text-slate-400">
+                    {activeRepo?.owner}/{activeRepo?.repo}
+                  </span>
+                </div>
               </div>
 
               <div className="space-y-2.5">
                 {members.map((m) => {
                   const role = getUserRoleForRepo(m, activeRepo?.id ?? '');
                   const isMe = m.id === currentUser?.id;
+                  const displayStats =
+                    ghFilesMap.size > 0
+                      ? (stage1.memberStatsByUserId.get(m.id) ?? m.stats)
+                      : m.stats;
                   return (
                     <div
                       key={m.id}
@@ -623,13 +648,13 @@ export const TeamPage: React.FC = () => {
                       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-outline/60 pt-2.5 text-[11px] text-slate-400">
                         <div className="flex items-center gap-3">
                           <span>
-                            Переводов: <strong className="text-slate-200">{m.stats.translatedCount}</strong>
+                            Переводов: <strong className="text-slate-200">{displayStats.translatedCount}</strong>
                           </span>
                           <span>
-                            Правок: <strong className="text-slate-200">{m.stats.editedCount}</strong>
+                            Правок: <strong className="text-slate-200">{displayStats.editedCount}</strong>
                           </span>
                           <span>
-                            Коммитов: <strong className="text-slate-200">{m.stats.commitsCount}</strong>
+                            Коммитов: <strong className="text-slate-200">{displayStats.commitsCount}</strong>
                           </span>
                         </div>
 

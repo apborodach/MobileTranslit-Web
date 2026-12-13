@@ -29,6 +29,7 @@ import {
   type TaskStatus,
   type TaskTargetType,
   type TaskType,
+  type TranslatorGuideline,
   type UserProfile,
   type VirtualFolderDoc,
   type VirtualFolderEntryRef,
@@ -117,6 +118,8 @@ export function observeStringEdits(
           editorUserId: String(data.editorUserId || ''),
           editorNickname: String(data.editorNickname || ''),
           editorColorHex: String(data.editorColorHex || '#38BDF8'),
+          firstTranslatorUserId: String(data.firstTranslatorUserId || ''),
+          firstTranslatorNickname: String(data.firstTranslatorNickname || ''),
           status: data.status === 'committed' ? 'committed' : 'pending',
           commitSha: String(data.commitSha || ''),
           createdAt: data.createdAt ?? null,
@@ -131,6 +134,8 @@ export function observeStringEdits(
           prev.editorUserId === nextDoc.editorUserId &&
           prev.editorNickname === nextDoc.editorNickname &&
           prev.editorColorHex === nextDoc.editorColorHex &&
+          prev.firstTranslatorUserId === nextDoc.firstTranslatorUserId &&
+          prev.firstTranslatorNickname === nextDoc.firstTranslatorNickname &&
           prev.previousValue === nextDoc.previousValue &&
           getTimestampMillis(prev.updatedAt) === getTimestampMillis(nextDoc.updatedAt)
         ) {
@@ -408,6 +413,30 @@ export async function updateCategoryRules(repoId: string, rules: CategoryRule[])
   });
 }
 
+export async function updateTranslatorGuidelines(
+  repoId: string,
+  guidelines: TranslatorGuideline[]
+): Promise<void> {
+  const sanitized = guidelines
+    .filter((g) => g.id.trim().length > 0 && g.title.trim().length > 0)
+    .slice(0, 80)
+    .map((g) => ({
+      id: g.id.trim().slice(0, 64),
+      title: g.title.trim().slice(0, 120),
+      category: (g.category.trim() || 'Общее').slice(0, 40),
+      body: g.body.trim().slice(0, 2000),
+      doExample: g.doExample.trim().slice(0, 500),
+      dontExample: g.dontExample.trim().slice(0, 500),
+      updatedByNickname: g.updatedByNickname.trim().slice(0, 64),
+      updatedAtMillis: Number(g.updatedAtMillis || Date.now()),
+    }));
+
+  await updateDoc(doc(getDb(), 'repositories', repoId), {
+    translatorGuidelines: sanitized,
+    updatedAt: serverTimestamp(),
+  });
+}
+
 export async function updateFileTitles(repoId: string, updates: Record<string, string>): Promise<void> {
   const docRef = doc(getDb(), 'repositories', repoId);
   const snap = await getDoc(docRef);
@@ -621,28 +650,31 @@ export async function saveStringEdit(params: {
   previousValue: string;
   translatedValue: string;
   profile: UserProfile;
+  setFirstTranslator?: boolean;
 }): Promise<void> {
   const docId = await entryDocId(params.repoId, params.fileName, params.entryKey);
   const docRef = doc(getDb(), 'stringEdits', docId);
-  await setDoc(
-    docRef,
-    {
-      repoId: params.repoId,
-      fileName: params.fileName.slice(0, 128),
-      entryKey: params.entryKey.slice(0, 256),
-      categoryId: (params.categoryId || 'other').slice(0, 64),
-      originalValue: params.originalValue.slice(0, 8000),
-      previousValue: params.previousValue.slice(0, 8000),
-      translatedValue: params.translatedValue.slice(0, 8000),
-      editorUserId: params.profile.id,
-      editorNickname: (params.profile.nickname || 'translator').slice(0, 64),
-      editorColorHex: (params.profile.avatarColor || '#38BDF8').slice(0, 9),
-      status: 'pending',
-      commitSha: '',
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  const safeNick = (params.profile.nickname || 'translator').slice(0, 64);
+  const payload: Record<string, unknown> = {
+    repoId: params.repoId,
+    fileName: params.fileName.slice(0, 128),
+    entryKey: params.entryKey.slice(0, 256),
+    categoryId: (params.categoryId || 'other').slice(0, 64),
+    originalValue: params.originalValue.slice(0, 8000),
+    previousValue: params.previousValue.slice(0, 8000),
+    translatedValue: params.translatedValue.slice(0, 8000),
+    editorUserId: params.profile.id,
+    editorNickname: safeNick,
+    editorColorHex: (params.profile.avatarColor || '#38BDF8').slice(0, 9),
+    status: 'pending',
+    commitSha: '',
+    updatedAt: serverTimestamp(),
+  };
+  if (params.setFirstTranslator) {
+    payload.firstTranslatorUserId = params.profile.id;
+    payload.firstTranslatorNickname = safeNick;
+  }
+  await setDoc(docRef, payload, { merge: true });
 }
 
 export async function saveBatchStringEdits(
